@@ -22,6 +22,9 @@
 
 ## 关键文档
 
+- [完整工程交接（2026-11-05）](docs/agent-handoff-2026-11-05.md)：现状、用户决定、架构、历史与待办。
+- [逐文件索引](docs/agent-handoff-file-index-2026-11-05.md)：Git 跟踪文件与各模块入口。
+- [接手、验证与发布清单](docs/agent-handoff-runbook-2026-11-05.md)：工具链、隔离测试、部署、签名安装与回退。
 - [代理必读入口](AGENTS.md)
 - [机器可读约束](governance/guardrails.json)
 - [Android 产品蓝图](docs/android-product-blueprint.md)

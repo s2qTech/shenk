@@ -16,6 +16,9 @@ ADR 记录已经确认、后续模型不能随意推翻的架构决定。
 - `0004-timer-facts-and-formal-records.md`
 - `0005-explicit-routine-scene-role.md`
 - `0006-modern-stable-android-baseline.md`
-- `0007-advanced-ai-clipboard-transport.md`
-- `0008-daily-compatible-ai-review.md`
+- `0008-provider-neutral-clipboard-ai-exchange.md`
 - `0009-private-release-and-update.md`
+
+延期决定：
+
+- `0007-chatgpt-mcp-planning-exchange.md`：保留后端基础设施；一期用户交换流程由 ADR 0008 取代，不是自动导入计划的授权。

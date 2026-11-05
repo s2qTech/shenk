@@ -1,5 +1,7 @@
 # Android Package 7: Daily AI Review
 
+> Current-status note (2026-11-05 handoff): historical package milestones and intermediate device notes below are retained as dated evidence. Phase 1 is now 9 / 9. The final 2026-09-20 acceptance completed four isolated Compose tests and forty data tests; see [reliability correction](reliability-correction-2026-09.md). It also added a bounded client status-wait failure with same-job-ID retry, so the older absolute statements that every retry requires server `FAILED` do not cover uncertain transport/status failures. The provider execution remains idempotent. For current rules and remaining unverified live-provider behavior, see [the handoff](agent-handoff-2026-11-05.md).
+
 Status: accepted on Xiaomi 14 on 2026-08-09; progress advanced to `8 / 9`.
 
 Updated: 2026-09-11

@@ -1,5 +1,7 @@
 # ChatGPT MCP planning integration
 
+> Phase-1 status: the following describes retained backend/future transport infrastructure. [ADR 0008](adr/0008-provider-neutral-clipboard-ai-exchange.md) supersedes the user-facing workflow: Android currently uses provider-neutral clipboard copy/paste, not the automatic pending-draft inbox described below. Existing MCP tools may submit pending drafts only; they do not authorize formal plan writes or activation of a new Android product flow.
+
 ## Purpose
 
 This integration lets a scheduled ChatGPT task read a bounded Shenk planning snapshot and submit one pending `coach_plan_patch`. It does not replace Shenk's plan inbox or confirmation flow.
