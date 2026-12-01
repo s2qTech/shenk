@@ -47,6 +47,7 @@ object WorkerRecordApiFactory {
         require(apiBase.startsWith("https://")) { "cloud API must use HTTPS" }
         require(token.isNotBlank()) { "cloud token is required" }
         val client = OkHttpClient.Builder()
+            .addInterceptor(BackendEndpointPolicy.productionGate(apiBase))
             .addInterceptor { chain ->
                 chain.proceed(
                     chain.request().newBuilder()
@@ -56,7 +57,7 @@ object WorkerRecordApiFactory {
             }
             .build()
         return Retrofit.Builder()
-            .baseUrl("${apiBase.trimEnd('/')}/")
+            .baseUrl("${BackendEndpointPolicy.apiBase(apiBase)}/")
             .client(client)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
@@ -78,6 +79,7 @@ class SyncEngine(
     private val deviceId: String,
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val timeSource: TimeSource = SystemTimeSource,
+    private val backendApiBase: String? = null,
 ) {
     suspend fun synchronize(): SyncRunResult {
         var pushed = 0
@@ -181,7 +183,8 @@ class SyncEngine(
     }
 
     private suspend fun pullAllPages(): Int {
-        val since = database.metadata().get(META_LAST_PULL_AT)
+        val cursorKey = backendApiBase?.let(BackendEndpointPolicy::cursorKey) ?: META_LAST_PULL_AT
+        val since = database.metadata().get(cursorKey)
         var cursor: String? = null
         var pulled = 0
         var finalServerTime: String? = null
@@ -200,7 +203,7 @@ class SyncEngine(
             finalServerTime = response.string("serverTime") ?: finalServerTime
             cursor = response.string("nextCursor")
         } while (cursor != null)
-        finalServerTime?.let { database.metadata().put(SyncMetadataEntity(META_LAST_PULL_AT, it)) }
+        finalServerTime?.let { database.metadata().put(SyncMetadataEntity(cursorKey, it)) }
         return pulled
     }
 
@@ -274,6 +277,7 @@ class CloudSyncWorker(
                 ?.let { WorkerRecordApiFactory.create(settings.apiBase, it, json) },
             deviceId = settings.deviceId,
             json = json,
+            backendApiBase = settings.apiBase,
         )
         return try {
             engine.synchronize()

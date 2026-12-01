@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SyncProblem
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -56,6 +58,8 @@ fun AppSettingsSheet(
     conflictCount: Int = 0,
     onConflicts: () -> Unit = {},
 ) {
+    val uriHandler = LocalUriHandler.current
+    var updateLinkFailed by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -69,6 +73,16 @@ fun AppSettingsSheet(
         SecondaryActionRow(Icons.Rounded.Alarm, "提醒", "晨起、午间和周复盘", onReminders, testTag = "settings-reminders")
         SecondaryActionRow(Icons.Rounded.AutoAwesome, "AI 服务", "DeepSeek V4.1 Flash · 每日简评", onAiService, testTag = "settings-ai")
         SecondaryActionRow(Icons.Rounded.Storage, "数据备份", "导出或安全合并业务记录", onBackup, testTag = "settings-backup")
+        SecondaryActionRow(
+            Icons.Rounded.SystemUpdate,
+            "下载更新",
+            "在 GitHub 下载签名 APK，由系统确认安装",
+            onClick = {
+                updateLinkFailed = runCatching { uriHandler.openUri(GITHUB_RELEASES_URL) }.isFailure
+            },
+            testTag = "settings-updates",
+        )
+        if (updateLinkFailed) Text("无法打开浏览器，请稍后重试。", color = MaterialTheme.colorScheme.error)
         if (conflictCount > 0) {
             SecondaryActionRow(
                 icon = Icons.Rounded.SyncProblem,
@@ -82,6 +96,8 @@ fun AppSettingsSheet(
         Spacer(Modifier.height(24.dp))
     }
 }
+
+internal const val GITHUB_RELEASES_URL = "https://github.com/s2qTech/shenk/releases"
 
 @Composable
 fun DataBackupSheet(

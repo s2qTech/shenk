@@ -47,7 +47,7 @@ class CloudConnectionManager(
         val hasToken = !secrets.get(SecretName.SHENK_TOKEN).isNullOrBlank()
         return CloudConnectionState(
             configured = settings.apiBase.isNotBlank() && hasToken,
-            apiBase = settings.apiBase,
+            apiBase = BackendEndpointPolicy.apiBase(settings.apiBase),
         )
     }
 
@@ -114,6 +114,7 @@ class CloudConnectionManager(
                         ?.let { WorkerRecordApiFactory.create(apiBase, it, json) },
                     deviceId = settings.deviceId,
                     json = json,
+                    backendApiBase = apiBase,
                 ).synchronize()
             }
         } catch (error: IOException) {
@@ -143,7 +144,7 @@ class CloudConnectionManager(
     }
 
     companion object {
-        const val DEFAULT_SHENK_API_BASE = "https://shenke-cloud-db.sq-muyi.workers.dev/api"
+        const val DEFAULT_SHENK_API_BASE = BackendEndpointPolicy.ECS_API_BASE
     }
 }
 

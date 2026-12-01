@@ -195,8 +195,8 @@ object SyncProfileRemoteApiFactory {
     fun create(apiBase: String, json: Json = Json { ignoreUnknownKeys = true }): SyncProfileRemoteApi {
         require(apiBase.startsWith("https://")) { "cloud API must use HTTPS" }
         return Retrofit.Builder()
-            .baseUrl("${apiBase.trimEnd('/')}/")
-            .client(OkHttpClient.Builder().build())
+            .baseUrl("${BackendEndpointPolicy.apiBase(apiBase)}/")
+            .client(OkHttpClient.Builder().addInterceptor(BackendEndpointPolicy.productionGate(apiBase)).build())
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
             .create(SyncProfileRemoteApi::class.java)

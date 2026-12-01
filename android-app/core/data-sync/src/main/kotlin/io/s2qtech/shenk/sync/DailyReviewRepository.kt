@@ -123,6 +123,7 @@ object WorkerAiApiFactory {
         require(apiBase.startsWith("https://")) { "cloud API must use HTTPS" }
         require(token.isNotBlank()) { "cloud token is required" }
         val client = OkHttpClient.Builder()
+            .addInterceptor(BackendEndpointPolicy.productionGate(apiBase))
             .connectTimeout(DAILY_REVIEW_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
@@ -139,7 +140,7 @@ object WorkerAiApiFactory {
             }
             .build()
         return Retrofit.Builder()
-            .baseUrl("${apiBase.trimEnd('/')}/")
+            .baseUrl("${BackendEndpointPolicy.apiBase(apiBase)}/")
             .client(client)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()

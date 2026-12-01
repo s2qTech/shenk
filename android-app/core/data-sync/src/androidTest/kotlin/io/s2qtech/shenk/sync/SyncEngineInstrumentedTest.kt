@@ -129,6 +129,31 @@ class SyncEngineInstrumentedTest {
     }
 
     @Test
+    fun backendTransitionReconcilesWithoutErasingDirtyRecordsOrLegacyCursor() {
+        runBlocking {
+            val oldCursor = "2100-01-02T00:00:00Z"
+            database.metadata().put(SyncMetadataEntity(SyncEngine.META_LAST_PULL_AT, oldCursor))
+            repository.persistAndEnqueue(trainingLog("synthetic-pending-migration"), SharedEntityOwner.RECORD)
+            val api = FakeWorkerApi()
+            val migrated = SyncEngine(
+                database = database,
+                repository = repository,
+                api = api,
+                deviceId = "synthetic-device",
+                timeSource = clock,
+                backendApiBase = BackendEndpointPolicy.LEGACY_API_BASE,
+            )
+            migrated.synchronize()
+            assertEquals("null", api.lastQuery?.get("since").toString())
+            assertEquals(oldCursor, database.metadata().get(SyncEngine.META_LAST_PULL_AT))
+            assertEquals(1, database.outbox().count())
+            assertTrue(repository.get("training_logs", "synthetic-pending-migration") != null)
+            migrated.synchronize()
+            assertEquals("\"2100-01-01T00:10:00Z\"", api.lastQuery?.get("since").toString())
+        }
+    }
+
+    @Test
     fun timerFactUsesTimerRoleApiWhileOtherRecordsUseShenkRoleApi() {
         runBlocking {
             repository.persistAndEnqueue(trainingLog("synthetic-role-log"), SharedEntityOwner.RECORD)

@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
         Choreographer.getInstance().postFrameCallback {
             val app = application as ShenkApplication
             app.restoreTimerAfterFirstFrame()
-            app.appUpdateManager.checkAfterFirstFrame()
+            // C1: updates are opened explicitly from Settings via GitHub.
         }
     }
 
