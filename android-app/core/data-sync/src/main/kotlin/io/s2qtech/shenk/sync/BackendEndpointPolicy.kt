@@ -3,7 +3,7 @@ package io.s2qtech.shenk.sync
 import java.security.MessageDigest
 import okhttp3.Interceptor
 
-/** Transport migration only; custom installations and encrypted profile contents stay intact. */
+/** M1 emergency rollback: use only after the continuous dataset is restored to D1. */
 object BackendEndpointPolicy {
     const val LEGACY_API_BASE = "https://shenke-cloud-db.sq-muyi.workers.dev/api"
     const val ECS_API_BASE = "https://101.201.80.155/api"
@@ -11,7 +11,7 @@ object BackendEndpointPolicy {
 
     fun apiBase(value: String): String {
         val normalized = value.trim().trimEnd('/')
-        return if (normalized == LEGACY_API_BASE) ECS_API_BASE else normalized
+        return if (normalized == LEGACY_API_BASE || normalized == ECS_API_BASE) LEGACY_API_BASE else normalized
     }
 
     fun cursorKey(value: String): String {
