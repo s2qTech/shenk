@@ -14,8 +14,8 @@ test("Package 8 centralizes release versioning and keeps private signing externa
   const ignore = read(".gitignore");
   const example = read("android-app/release-signing.properties.example");
 
-  assert.match(properties, /SHENK_VERSION_CODE=12/);
-  assert.match(properties, /SHENK_VERSION_NAME=1\.0\.0-rc\.2/);
+  assert.match(properties, /SHENK_VERSION_CODE=13/);
+  assert.match(properties, /SHENK_VERSION_NAME=1\.0\.0-rc\.3/);
   assert.match(appBuild, /SHENK_REQUIRE_RELEASE_SIGNING/);
   assert.match(appBuild, /Release keystore must be stored outside the repository/);
   assert.match(appBuild, /isDebuggable = false/);
@@ -76,13 +76,17 @@ test("Package 8 private release and rollback decisions are documented", () => {
   assert.match(adr, /no silent install/i);
 });
 
-test("P8.2 updater is foreground-only, authenticated, verified, and user-confirmed", () => {
+test("C1 retires lifecycle update checks, adds a manual GitHub link and preserves legacy verification", () => {
   const manager = read("android-app/app/src/main/java/io/s2qtech/shenk/AppUpdateManager.kt");
   const activity = read("android-app/app/src/main/java/io/s2qtech/shenk/MainActivity.kt");
   const manifest = read("android-app/app/src/main/AndroidManifest.xml");
   const worker = read("cloudflare/worker.js");
+  const settings = read("android-app/app/src/main/java/io/s2qtech/shenk/AppSettingsSheet.kt");
 
   assert.match(activity, /postFrameCallback/);
+  assert.doesNotMatch(activity, /appUpdateManager\.checkAfterFirstFrame\(/);
+  assert.match(settings, /https:\/\/github\.com\/s2qTech\/shenk\/releases/);
+  assert.match(settings, /uriHandler\.openUri\(GITHUB_RELEASES_URL\)/);
   assert.match(manager, /TimeUnit\.HOURS\.toMillis\(24\)/);
   assert.match(manager, /header\("Authorization", "Bearer \$token"\)/);
   assert.match(manager, /update_sha256_mismatch/);
