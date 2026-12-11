@@ -14,8 +14,8 @@ test("Package 8 centralizes release versioning and keeps private signing externa
   const ignore = read(".gitignore");
   const example = read("android-app/release-signing.properties.example");
 
-  assert.match(properties, /SHENK_VERSION_CODE=13/);
-  assert.match(properties, /SHENK_VERSION_NAME=1\.0\.0-rc\.3/);
+  assert.match(properties, /SHENK_VERSION_CODE=15/);
+  assert.match(properties, /SHENK_VERSION_NAME=1\.0\.0-rc\.5/);
   assert.match(appBuild, /SHENK_REQUIRE_RELEASE_SIGNING/);
   assert.match(appBuild, /Release keystore must be stored outside the repository/);
   assert.match(appBuild, /isDebuggable = false/);
