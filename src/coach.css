@@ -1,0 +1,97 @@
+/* U2 · Keep the review in Today's existing column and compare versions in the desktop workspace. */
+.coach-summary .review-message { align-items: center; }
+.coach-summary .review-message p { line-height: 1.75; overflow-wrap: anywhere; }
+.coach-summary > button.subtle { width: 100%; color: var(--green); background: var(--surface-2); }
+.coach-summary > button:hover { background: #e1e9d8; }
+.coach-workspace { position: relative; padding-block-end: 44px; color: var(--ink); overflow-wrap: anywhere; }
+.coach-workspace :is(h2,h3,h4,p,ol,ul) { margin: 0; }
+.coach-workspace h2 { font-size: 23px; line-height: 1.45; letter-spacing: 0; }
+.coach-workspace h3 { font-size: 15px; line-height: 1.6; }
+.coach-workspace h4 { font-size: 15px; }
+.coach-workspace p, .coach-workspace li { line-height: 1.8; }
+.coach-workspace ul { padding-left: 20px; }
+.coach-workspace .coach-muted, .coach-workspace small, .coach-workspace time { color: var(--muted); font-size: 13px; font-weight: 400; }
+.coach-workspace button { width: auto; min-height: 42px; padding: 8px 18px; border: 0; border-radius: 12px; font-size: 15px; white-space: normal; }
+.coach-workspace button.primary { color: white; background: var(--green); }
+.coach-workspace button.primary:enabled:hover { background: #24563f; }
+.coach-workspace button.subtle { color: var(--green); background: transparent; }
+.coach-workspace button.subtle:enabled:hover { background: #e8eee0; }
+.coach-workspace button:disabled { opacity: .55; cursor: default; }
+.coach-bar, .coach-heading, .coach-last, .coach-actions, .coach-task, .coach-bar > span {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+}
+.coach-bar { gap: 4px; margin: 0 0 16px; justify-content: flex-end; }
+.coach-bar > span { font-size: 13px; color: var(--muted); gap: 8px; }
+.coach-bar .ui-icon { height: 17px; width: 17px; }
+.coach-bar button, .coach-last button { padding-inline: 12px; }
+.coach-status:empty { display: none; }
+.coach-status:not(:empty) { padding: 10px 16px; margin-bottom: 16px; border-radius: 12px; background: #f8f6ef; }
+.coach-columns, .coach-compare { display: grid; gap: clamp(24px, 3vw, 52px); grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); align-items: start; }
+.coach-heading, .coach-last { justify-content: space-between; }
+.coach-compose, .coach-review, .coach-settings, .coach-preview {
+  min-width: 0; display: grid; gap: 22px; align-content: start; grid-template-columns: minmax(0, 1fr);
+}
+.coach-compose, .coach-settings, .coach-preview { background: var(--surface); padding: clamp(22px, 2.5vw, 40px); border-radius: var(--radius); }
+.coach-settings { margin-bottom: 26px; background: #edf1e8; gap: 14px; }
+.coach-settings form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 18px; align-items: end; }
+.coach-settings .coach-actions { grid-column: 1/-1; }
+.coach-workspace label:not([hidden]) { display: grid; gap: 10px; font-size: 15px; color: var(--ink); font-weight: 600; }
+.coach-workspace [hidden] { display: none; }
+.coach-workspace :is(input,textarea,select) {
+  width: 100%; min-width: 0; max-width: 100%; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  font: inherit; font-weight: 400; padding: 12px 14px; border-radius: 12px; line-height: 1.6;
+}
+.coach-workspace textarea { min-height: 112px; resize: vertical; }
+.coach-workspace textarea::placeholder { color: var(--muted); }
+.coach-task { border-radius: 16px; padding: 4px; gap: 0; background: #f8f6ef; }
+.coach-task button { min-height: 36px; padding: 6px 16px; border-radius: 12px; background: transparent; color: var(--muted); }
+.coach-task button[aria-pressed="true"] { color: var(--ink); font-weight: 600; background: #e1e9d8; }
+.coach-source { margin-block: 4px; }
+.coach-source > p, .coach-compare p { margin-top: 12px; }
+.coach-list { list-style: none; padding: 4px 0 0; font-variant-numeric: tabular-nums; }
+.coach-list li { display: grid; align-items: baseline; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.coach-list b { font-weight: 500; }
+.coach-list li span:first-child { font-size: 13px; color: var(--muted); }
+.coach-list li span:last-child { text-align: end; font-weight: 600; }
+.coach-list small { display: inline-block; color: var(--green); margin-left: 10px; font-size: 13px; }
+.coach-list .changed span:last-child { color: var(--green); }
+.coach-last { border-top: 1px solid var(--line); padding-top: 12px; gap: 4px; font-size: 13px; color: var(--muted); }
+.coach-review { padding: clamp(22px, 2.5vw, 36px); gap: 14px; border-radius: var(--radius); background: #edf1e8; }
+.coach-review .coach-actions .primary { color: var(--ink); background: #ddead5; }
+.coach-review .coach-actions .primary:enabled:hover { background: #d5e0ca; }
+.coach-review .coach-heading { min-height: 44px; }
+.coach-review .coach-heading { margin-bottom: 4px; }
+.coach-review p, .coach-review li { color: var(--ink); }
+.coach-review h3 { text-wrap: balance; }
+.coach-review h4 { margin-bottom: -10px; }
+.coach-workspace summary { cursor: pointer; }
+.coach-workspace details p { margin-top: 8px; }
+.coach-review .coach-actions { gap: 6px; margin-top: 6px; }
+.coach-workspace .coach-note { padding: 12px 16px; color: var(--ink); background: var(--surface); border-radius: 12px; font-size: 15px; }
+.coach-preview .coach-heading span { color: var(--green); font-size: 15px; }
+.coach-compare { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.coach-compare > div { min-width: 0; padding: 20px; border-radius: 16px; }
+.coach-compare > div:last-child { background: #e9efe1; }
+.coach-compare > div:last-child li { border-color: var(--line); }
+.coach-compare .coach-list li:last-child { border-bottom: 0; }
+@media (min-width: 1160px) {
+  .coach-bar { position: absolute; right: 0; bottom: calc(100% + 28px); margin: 0; max-width: 50%; flex-wrap: nowrap; }
+  .coach-bar > span { min-width: 0; max-width: 210px; flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
+  .coach-bar > button { flex-shrink: 0; }
+}
+@media (max-width: 940px) {
+  .coach-columns, .coach-compare { grid-template-columns: minmax(0,1fr); }
+  .coach-review { padding: 22px; }
+  .coach-bar { justify-content: flex-start; }
+}
+@media (max-width: 620px) {
+  .plan-page .workspace-segments { gap: 4px; margin-bottom: 10px; }
+  .plan-page .workspace-segments button { width: auto; min-height: 44px; flex: 1 1 auto; padding: 6px 4px; font-size: 13px; }
+  .coach-workspace h2 { font-size: 23px; }
+  .coach-compose, .coach-preview, .coach-settings, .coach-compare > div { padding: 18px 14px; }
+  .coach-task { width: 100%; }
+  .coach-task button { flex: 1; min-height: 40px; }
+  .coach-list li { font-size: 15px; grid-template-columns: 18px minmax(0,1fr) minmax(34px, 44%); gap: 6px; }
+  .coach-bar, .coach-actions { gap: 4px; }
+  .coach-workspace :is(input,textarea,select) { font-size: 16px; }
+}

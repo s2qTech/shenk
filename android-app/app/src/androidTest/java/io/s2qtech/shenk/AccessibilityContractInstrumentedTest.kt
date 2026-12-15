@@ -17,6 +17,8 @@ class AccessibilityContractInstrumentedTest {
         ).use { descriptor ->
             android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().readText()
         }
+        // The pager visits calendar and training for one frame each during startup.
+        waitForPagerState(instrumentation, "今天，第 2 页，共 3 页")
         val root = waitForAppRoot(instrumentation)
         val labels = root.descendants()
             .flatMap { node -> node.actionList.mapNotNull { action -> action.label?.toString() } }

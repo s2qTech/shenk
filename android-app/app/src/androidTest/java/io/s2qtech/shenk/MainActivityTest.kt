@@ -1,6 +1,7 @@
 package io.s2qtech.shenk
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -91,6 +92,25 @@ class MainActivityTest {
     }
 
     @Test
+    fun confirmedDayOffersReviewWithoutWaitingForAnotherRecord() {
+        var opened = false
+        composeRule.activity.setContent {
+            ShenkTheme {
+                CoachReviewSection(
+                    state = DailyReviewState(),
+                    hasConfirmedDayRecord = true,
+                    onOpen = { opened = true },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("今天的记录已就绪").assertIsDisplayed()
+        composeRule.onAllNodesWithText("等待今天的记录").assertCountEquals(0)
+        composeRule.onNodeWithText("生成今日简评").assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertTrue(opened) }
+    }
+
+    @Test
     fun emptyDayDoesNotOfferDailyReviewGeneration() {
         composeRule.activity.setContent {
             ShenkTheme {
@@ -102,6 +122,8 @@ class MainActivityTest {
             }
         }
 
+        composeRule.onNodeWithText("等待今天的记录").assertIsDisplayed()
+        composeRule.onAllNodesWithText("今天的记录已就绪").assertCountEquals(0)
         composeRule.onNodeWithText("请先确认今天的训练、休息或跳过情况，再生成简评。身体状态或测量不能代替今日情况。")
             .assertIsDisplayed()
         composeRule.onAllNodesWithText("生成今日简评").assertCountEquals(0)
@@ -136,6 +158,8 @@ class MainActivityTest {
         assertTrue(composeRule.onAllNodesWithTag("calendar-return-today").fetchSemanticsNodes().isEmpty())
 
         composeRule.onNodeWithTag("calendar-agenda").performScrollToIndex(0)
+        val firstMonth = java.time.YearMonth.now().minusMonths(6)
+        composeRule.onNodeWithText("${firstMonth.year}年${firstMonth.monthValue}月").assertIsDisplayed()
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithTag("calendar-return-today").fetchSemanticsNodes().isNotEmpty()
         }
@@ -293,7 +317,13 @@ class MainActivityTest {
         composeRule.onNodeWithTag("training-screen").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("calendar-screen").fetchSemanticsNodes().isNotEmpty())
 
+        // The library opens its first nonempty scene, which can be recovery in offline fixtures.
+        composeRule.onNodeWithTag("scene-home").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("scene-home").assertIsSelected()
         composeRule.onNodeWithTag("primary-pager").performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("today-screen").assertIsDisplayed()
         composeRule.onNodeWithTag("primary-pager").performTouchInput { swipeRight() }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("calendar-screen").assertIsDisplayed()
@@ -362,13 +392,18 @@ class MainActivityTest {
     @Test
     fun planCollaborationIsReachableFromToday() {
         composeRule.onNodeWithTag("today-destination-bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("today-open-planning").assertIsDisplayed().performClick()
+        // The modal has a separate Compose root. Measure the activity before opening it.
         val rootBounds = composeRule.onRoot().getUnclippedBoundsInRoot()
+        composeRule.onNodeWithTag("today-open-planning").assertIsDisplayed().performClick()
         val sheetBounds = composeRule.onNodeWithTag("shenk-sheet-content").getUnclippedBoundsInRoot()
         val rootHeight = rootBounds.bottom - rootBounds.top
         val sheetHeight = sheetBounds.bottom - sheetBounds.top
         assertTrue(sheetHeight <= rootHeight * (2f / 3f) + 1.dp)
         composeRule.onNodeWithTag("planning-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("open-coach").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("coach-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("coach-generate").assertIsNotEnabled()
+        composeRule.onNodeWithTag("planning-subpage-back").performClick()
         composeRule.onNodeWithTag("open-plan-feedback").assertIsDisplayed()
         composeRule.onNodeWithTag("open-plan-import").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("plan-patch-input").assertIsDisplayed()
@@ -382,7 +417,7 @@ class MainActivityTest {
         composeRule.onNodeWithTag("today-destination-bar").assertIsDisplayed()
         composeRule.onNodeWithTag("today-open-data").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("data-screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("shenk-sheet-drag-handle").assertIsDisplayed()
+        composeRule.onNodeWithTag("shenk-sheet-drag-handle", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("data-metric-weight").assertIsDisplayed()
         composeRule.onNodeWithTag("data-metric-body_fat").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
@@ -392,7 +427,7 @@ class MainActivityTest {
         composeRule.onNodeWithTag("data-metric-muscle").assertIsSelected()
         composeRule.onNodeWithTag("data-screen").assertIsDisplayed()
         composeRule.onNodeWithTag("body-metric-chart-muscle").assertIsDisplayed()
-        val screenBottom = composeRule.onRoot().getUnclippedBoundsInRoot().bottom
+        val screenBottom = composeRule.onNodeWithTag("shenk-sheet-content").getUnclippedBoundsInRoot().bottom
         val chartBottom = composeRule.onNodeWithTag("body-metric-chart-muscle").getUnclippedBoundsInRoot().bottom
         assertTrue(chartBottom <= screenBottom)
         composeRule.onNodeWithTag("data-metric-pager").performTouchInput { swipeDown() }

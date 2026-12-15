@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import io.s2qtech.shenk.sync.DailyReviewRepository
 import io.s2qtech.shenk.sync.DailyReviewState
@@ -56,6 +57,7 @@ fun DailyReviewSheet(
     onOpenAiSettings: () -> Unit,
     onMessage: (String) -> Unit,
     onBack: (() -> Unit)? = null,
+    onCoach: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var missing by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -157,7 +159,9 @@ fun DailyReviewSheet(
         Spacer(Modifier.height(20.dp))
 
         state.review?.let { review ->
-            DeepSeekCoachIdentity(title = review.conclusion)
+            GuidanceSurface {
+                CoachIdentity(title = review.conclusion, subtitle = "身刻教练", modifier = Modifier.padding(16.dp))
+            }
 
             if (review.assessment.isNotBlank()) {
                 ReviewTextSection(title = "复盘分析") {
@@ -220,6 +224,17 @@ fun DailyReviewSheet(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.outline,
             )
+            if (onCoach != null) {
+                Spacer(Modifier.height(14.dp))
+                SecondaryActionRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "调整个人目标或训练动作",
+                    subtitle = "打开身刻教练，预览后再确认",
+                    onClick = onCoach,
+                    testTag = "review-open-coach",
+                    highlighted = true,
+                )
+            }
             Spacer(Modifier.height(20.dp))
         }
 
@@ -275,7 +290,7 @@ fun DailyReviewSheet(
         } else if (!providerReady) {
             ShenkStatePanel(
                 title = "尚未配置 AI 服务",
-                message = "配置并测试 DeepSeek API Key 后，才能生成每日简评。",
+                message = "请先配置模型密钥并测试连接。",
                 tone = ShenkStateTone.NEUTRAL,
                 actionLabel = "配置 AI 服务",
                 onAction = onOpenAiSettings,
@@ -334,23 +349,24 @@ internal fun dailyReviewAllowsManualRetry(jobState: String?): Boolean = jobState
 
 internal fun dailyReviewModelLabel(model: String): String = when (model) {
     "deepseek-flash" -> "DeepSeek V4.1 Flash"
-    else -> "DeepSeek V4 Flash"
+    "deepseek-v4-flash" -> "DeepSeek V4 Flash"
+    else -> model.ifBlank { "兼容模型" }
 }
 
 internal fun dailyReviewFailureMessage(error: String?, retrying: Boolean): String = when (error) {
-    "ai_provider_http_401", "ai_provider_http_403" -> "DeepSeek 拒绝了当前 API Key，请到设置中重新测试或更换。"
-    "ai_provider_http_402" -> "DeepSeek 账户余额或调用额度不足，请充值后重试。"
-    "ai_provider_http_400", "ai_provider_http_404" -> "DeepSeek V4.1 Flash 当前不可用或账户无权使用。"
-    "ai_provider_http_429" -> "DeepSeek 当前请求过多，稍后会自动重试。"
+    "ai_provider_http_401", "ai_provider_http_403" -> "AI 服务拒绝了当前 API Key，请到设置中重新测试或更换。"
+    "ai_provider_http_402" -> "AI 服务账户余额或调用额度不足，请充值后重试。"
+    "ai_provider_http_400", "ai_provider_http_404" -> "所选模型当前不可用或账户无权使用。"
+    "ai_provider_http_429" -> "AI 服务当前请求过多，稍后会自动重试。"
     "ai_provider_response_invalid", "ai_provider_review_invalid", "ai_provider_review_actions_missing" ->
-        "DeepSeek 返回的简评不完整，稍后会自动重试。"
-    "ai_provider_output_truncated" -> "DeepSeek 返回内容被截断，结构修复仍未完成，请重新尝试。"
+        "AI 服务返回的简评不完整，稍后会自动重试。"
+    "ai_provider_output_truncated" -> "AI 服务返回内容被截断，结构修复仍未完成，请重新尝试。"
     "ai_provider_job_expired", "ai_provider_job_abandoned" ->
         "上一次生成连接意外中断，服务端已确认任务不再运行，可以重新尝试。"
     "generation_timeout", "ai_provider_timeout" ->
-        "DeepSeek 在 5 分钟内未完成本次简评，请重新生成。"
+        "AI 服务在 5 分钟内未完成本次简评，请重新生成。"
     "ai_status_timeout" -> "暂时无法确认简评结果，请重试。会继续查询原任务，不会重复创建简评。"
-    "ai_provider_unreachable" -> "云端暂时无法连接 DeepSeek，稍后会自动重试。"
+    "ai_provider_unreachable" -> "云端暂时无法连接 AI 服务，稍后会自动重试。"
     else -> if (retrying) "网络或 AI 服务暂时不可用，稍后会自动重试。" else "生成失败，请检查 AI 服务后重试。"
 }
 

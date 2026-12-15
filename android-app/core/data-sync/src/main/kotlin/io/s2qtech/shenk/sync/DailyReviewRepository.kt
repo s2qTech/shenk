@@ -2,6 +2,11 @@ package io.s2qtech.shenk.sync
 
 import androidx.room.withTransaction
 import io.s2qtech.shenk.model.ContractVersion
+import io.s2qtech.shenk.model.CoachRequest
+import io.s2qtech.shenk.model.CoachResult
+import io.s2qtech.shenk.model.activePolicy
+import io.s2qtech.shenk.model.buildCoachContext
+import io.s2qtech.shenk.model.coachResult
 import io.s2qtech.shenk.model.SharedEntityOwner
 import io.s2qtech.shenk.model.SharedRecord
 import java.io.IOException
@@ -17,6 +22,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -118,6 +125,14 @@ interface WorkerAiApi {
     suspend fun dailyReviewJob(@Path("jobId") jobId: String): JsonObject
 }
 
+interface EcsCoachApi : WorkerAiApi {
+    @POST("ai/coach-proposals")
+    suspend fun submitCoach(@Body request: JsonObject): JsonObject
+
+    @GET("ai/coach-proposals/{jobId}")
+    suspend fun pollCoach(@Path("jobId") jobId: String): JsonObject
+}
+
 object WorkerAiApiFactory {
     fun create(apiBase: String, token: String, json: Json): WorkerAiApi {
         require(apiBase.startsWith("https://")) { "cloud API must use HTTPS" }
@@ -144,7 +159,7 @@ object WorkerAiApiFactory {
             .client(client)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
-            .create(WorkerAiApi::class.java)
+            .create(EcsCoachApi::class.java)
     }
 }
 
@@ -167,21 +182,29 @@ class DailyReviewRepository(
         return apiFactory(base, token, json).also { cachedApi = Triple(base, token, it) }
     }
 
-    suspend fun providerSettings(): AiProviderSettings = preferences.aiProviderSettings()
-
-    suspend fun hasProviderKey(): Boolean = !secrets.get(SecretName.AI_PROVIDER_KEY).isNullOrBlank()
-
-    suspend fun configureProvider(settings: AiProviderSettings, apiKey: String?) {
-        preferences.setAiProviderSettings(settings)
-        apiKey?.trim()?.takeIf { it.isNotEmpty() }?.let { secrets.put(SecretName.AI_PROVIDER_KEY, it) }
+    // One authenticated, encrypted value binds each key to the exact tested service.
+    // RC5's original key, if present, belongs only to the original DeepSeek endpoint.
+    private suspend fun providerProfile(): Pair<AiProviderSettings, String?> {
+        val value = secrets.get(SecretName.AI_PROVIDER_PROFILE)
+            ?: return AiProviderSettings() to secrets.get(SecretName.AI_PROVIDER_KEY)
+        val data = json.parseToJsonElement(value).jsonObject
+        val settings = AiProviderSettings(data.getValue("id").jsonPrimitive.content,
+            data.getValue("baseUrl").jsonPrimitive.content, data.getValue("model").jsonPrimitive.content)
+        require(settings.configured)
+        return settings to data.getValue("apiKey").jsonPrimitive.content
     }
+
+    suspend fun providerSettings(): AiProviderSettings = providerProfile().first
+
+    suspend fun hasProviderKey(): Boolean = !providerProfile().second.isNullOrBlank()
 
     suspend fun testAndConfigureProvider(settings: AiProviderSettings, candidateApiKey: String?): Boolean {
         val endpoint = preferences.syncSettings()
         require(endpoint.apiBase.startsWith("https://")) { "cloud_not_configured" }
         val token = secrets.get(SecretName.SHENK_TOKEN) ?: error("cloud_not_configured")
-        val currentKey = secrets.get(SecretName.AI_PROVIDER_KEY)
-        val candidate = candidateApiKey?.trim()?.takeIf { it.isNotEmpty() } ?: currentKey
+        require(settings.configured) { "invalid_ai_provider_configuration" }
+        val (previous, currentKey) = providerProfile()
+        val candidate = candidateApiKey?.trim()?.takeIf { it.isNotEmpty() } ?: currentKey?.takeIf { settings == previous }
             ?: error("ai_key_missing")
         val api = apiFor(endpoint.apiBase, token)
         val response = try {
@@ -191,12 +214,11 @@ class DailyReviewRepository(
         } catch (error: IOException) {
             throw AiProviderConnectionException(AiProviderConnectionFailure.NETWORK, error)
         }
-        val succeeded = response["ok"]?.jsonPrimitive?.contentOrNull == "true"
+        val succeeded = response["ok"]?.jsonPrimitive?.contentOrNull == "true" &&
+            response.string("provider") == settings.provider && response.string("model") == settings.model
         if (succeeded) {
-            preferences.setAiProviderSettings(settings)
-            if (candidateApiKey?.isNotBlank() == true) {
-                secrets.put(SecretName.AI_PROVIDER_KEY, candidate)
-            }
+            check(previous == settings || !database.aiReviewJobs().hasOutstanding()) { "ai_jobs_pending" }
+            secrets.put(SecretName.AI_PROVIDER_PROFILE, providerRequest(settings, candidate).getValue("provider").toString())
         }
         return succeeded
     }
@@ -230,14 +252,7 @@ class DailyReviewRepository(
     suspend fun prepare(date: LocalDate): DailyReviewPreparation {
         val all = records.allRecords().filter { it.deletedAt == null }
         val start = date.minusDays(13)
-        val policies = all.filter { record ->
-            record.entity in setOf("goal_sets", "coach_strategies") &&
-                record.data.string("lifecycle") == "published" &&
-                record.data.string("effectiveFrom")?.let { it <= date.toString() } == true &&
-                record.data.string("effectiveTo")?.let { it >= date.toString() } != false
-        }.groupBy { it.entity }.values.mapNotNull { versions ->
-            versions.maxWithOrNull(compareBy<SharedRecord>({ it.data.string("effectiveFrom") }, { it.envelope.string("updatedAt") }, { it.id }))
-        }
+        val policies = listOf("goal_sets", "coach_strategies").mapNotNull { activePolicy(all, it, date) }
         val relevant = (all.filter { record ->
             record.entity in REVIEW_INPUT_ENTITIES && record.entity !in setOf("goal_sets", "coach_strategies") && record.data.dateOrNull()?.let { value ->
                 runCatching { LocalDate.parse(value) }.getOrNull()?.let { it in start..date }
@@ -296,7 +311,7 @@ class DailyReviewRepository(
         if (preparation.missingCriticalFields.isNotEmpty() && !allowIncomplete) {
             return DailyReviewEnqueueResult(false, preparation.missingCriticalFields)
         }
-        val settings = preferences.aiProviderSettings()
+        val settings = providerSettings()
         if (!settings.configured || !hasProviderKey()) {
             return DailyReviewEnqueueResult(
                 queued = false,
@@ -490,12 +505,39 @@ class DailyReviewRepository(
         records.persistOwnedBatchAndEnqueue(updates)
     }
 
+    suspend fun propose(request: CoachRequest, retryFailed: Boolean = false): CoachResult {
+        val input = buildCoachContext(records.allRecords(), request, LocalDate.now())
+        val client = configuredClient()
+        val api = client.api as EcsCoachApi
+        val hash = input.jobKey(client.settings.provider, client.settings.model, client.settings.baseUrl)
+        val jobId = "coach_$hash"
+        val body = buildJsonObject {
+            providerRequest(client.settings, client.key).forEach(::put)
+            put("snapshot", input.snapshot)
+            put("jobId", JsonPrimitive(jobId))
+            put("inputDigest", JsonPrimitive("sha256:$hash"))
+            if (retryFailed) put("retry", JsonPrimitive(true))
+        }
+        return withTimeout(180_000) {
+            var response = api.submitCoach(body)
+            while (response.string("state") == "RUNNING") {
+                check(response.string("jobId") == jobId)
+                delay(2_000)
+                response = api.pollCoach(jobId)
+            }
+            check(response.string("jobId") == jobId)
+            if (response.string("state") == "FAILED") throw CoachGenerationFailed(response.string("error"))
+            check(response.string("state") == "SUCCEEDED")
+            coachResult(input, response.getValue("proposal").jsonObject, jobId, Instant.parse(nowInstant()))
+        }
+    }
+
     private suspend fun configuredClient(): ConfiguredClient {
         val endpoint = preferences.syncSettings()
         require(endpoint.apiBase.startsWith("https://")) { "cloud_not_configured" }
         val token = secrets.get(SecretName.SHENK_TOKEN) ?: error("cloud_not_configured")
-        val key = secrets.get(SecretName.AI_PROVIDER_KEY) ?: error("ai_key_missing")
-        val settings = preferences.aiProviderSettings()
+        val (settings, key) = providerProfile()
+        require(!key.isNullOrBlank()) { "ai_key_missing" }
         require(settings.configured) { "ai_provider_missing" }
         return ConfiguredClient(apiFor(endpoint.apiBase, token), settings, key)
     }
@@ -533,6 +575,8 @@ class DailyReviewRepository(
         return AiProviderConnectionException(failure, error)
     }
 }
+
+class CoachGenerationFailed(val code: String?) : Exception("coach_generation_failed")
 
 private const val MAX_REVIEW_ATTEMPTS = 6
 private const val STATUS_WAIT_MILLIS = 5 * 60 * 1000L

@@ -168,6 +168,9 @@ interface SyncMetadataDao {
 
 @Dao
 interface AiReviewJobDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM ai_review_jobs WHERE state IN ('PENDING','RUNNING','AWAITING_SERVER','RETRY'))")
+    suspend fun hasOutstanding(): Boolean
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(job: AiReviewJobEntity)
 

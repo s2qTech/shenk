@@ -143,7 +143,7 @@ test("launcher and splash artwork follow the system light and dark theme", () =>
   assert.match(darkColors, /<color name="ic_launcher_background">#021227<\/color>/);
 });
 
-test("Package 6 keeps advanced AI exchange provider-neutral and clipboard-only", () => {
+test("Package 6 and ADR 0011 keep clipboard fallback and require confirmation for in-app proposals", () => {
   const manifest = read("android-app/app/src/main/AndroidManifest.xml");
   const mainActivity = read("android-app/app/src/main/java/io/s2qtech/shenk/MainActivity.kt");
   const planningScreen = read("android-app/app/src/main/java/io/s2qtech/shenk/PlanningScreen.kt");
@@ -158,7 +158,10 @@ test("Package 6 keeps advanced AI exchange provider-neutral and clipboard-only",
   assert.doesNotMatch(manifest, /android\.intent\.action\.SEND/);
   assert.doesNotMatch(mainActivity, /Intent\.ACTION_SEND|Intent\.EXTRA_TEXT/);
   assert.doesNotMatch(webApp, /<section class="settings-block mcp-connect-block">/);
-  assert.match(constraints, /第一期高级 AI 协作只允许规范化摘要复制/);
+  assert.match(constraints, /按 \[ADR 0011\].*规范化摘要复制.*逐次确认和审计/);
+  assert.match(planningScreen, /testTag = "open-coach"/);
+  assert.deepEqual(guardrails.coachDelivery.transport, ["ecs_proposal", "clipboard"]);
+  assert.equal(guardrails.coachDelivery.requiresPreviewAndConfirmation, true);
   assert.ok(guardrails.requiredInvariants.some((item) => item.id === "G-AI-003"));
 });
 

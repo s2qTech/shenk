@@ -141,7 +141,10 @@
   function getRecentRisk(date, sourceWorkouts, bodyMetrics) {
     const workouts = Array.isArray(sourceWorkouts) ? sourceWorkouts : [];
     const metrics = Array.isArray(bodyMetrics) ? bodyMetrics : [];
-    const morningMetrics = metrics.filter((item) => item && item.date === date);
+    const hasStatus = item => FATIGUE_RANK[item.fatigue] !== undefined || ["poor", "normal", "good"].includes(item.sleepQuality)
+      || (item.energy !== null && item.energy !== undefined && item.energy !== "")
+      || Object.values(item.pain || {}).some(value => value !== null && value !== undefined && value !== "");
+    const morningMetrics = metrics.filter((item) => item && item.date === date && hasStatus(item));
     const previousDate = addDays(date, -1);
     const previousWorkoutSignals = workouts.filter((item) => {
       return item && item.source !== "forecast" && item.date === previousDate && isCompletedRecord(item);
@@ -297,6 +300,7 @@
   }
 
   function numberOr(value, fallback) {
+    if (value === null || value === undefined || value === "") return fallback;
     const number = Number(value);
     return Number.isFinite(number) ? number : fallback;
   }

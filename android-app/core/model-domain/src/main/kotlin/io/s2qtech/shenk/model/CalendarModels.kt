@@ -172,7 +172,7 @@ object DefaultSuggestionResolver {
         title = title,
         trainingType = type,
         estimatedMinutes = minutes,
-        note = "当前没有正式计划，这是离线兜底建议。",
+        note = "今天没有正式计划，可按状态调整。",
     )
 }
 

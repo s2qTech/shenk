@@ -93,11 +93,25 @@ test('daily review snapshots version retrospective review policy', () => {
   assert.match(repository, /put\("reviewPolicyVersion", JsonPrimitive\(3\)\)/);
 });
 
+test('ECS routes daily reviews and coach proposals through the encrypted queue and its executor', () => {
+  const main = read('server/src/main.ts');
+  const queue = read('server/src/review-queue.ts');
+  const executor = read('server/src/executor.ts');
+
+  assert.match(main, /queueEnabled \? queueHandler\(worker, new ReviewQueue\(/);
+  assert.match(queue, /path === "\/api\/ai\/daily-review"/);
+  assert.match(queue, /path === "\/api\/ai\/coach-proposals"/);
+  assert.match(queue, /queue\.boundary\.assertAiReviewRole/);
+  assert.match(queue, /sealDailyReviewPayload\(this\.env, id, body\)/);
+  assert.match(executor, /await queue\.processOne\(\)/);
+});
+
 test('daily review generation is long-running, idempotent, and bounds transport and retries the same job after uncertain failure', () => {
   const repository = read('android-app/core/data-sync/src/main/kotlin/io/s2qtech/shenk/sync/DailyReviewRepository.kt');
   const androidWorker = read('android-app/app/src/main/java/io/s2qtech/shenk/DailyReviewWork.kt');
   const application = read('android-app/app/src/main/java/io/s2qtech/shenk/ShenkApplication.kt');
-  const wrangler = read('wrangler.toml');
+  // Only the legacy Worker binding uses this template. ECS has no Wrangler configuration.
+  const wrangler = read('wrangler.toml.example');
   const worker = read('cloudflare/worker.js');
   const sheet = read('android-app/app/src/main/java/io/s2qtech/shenk/DailyReviewSheet.kt');
   const today = read('android-app/app/src/main/java/io/s2qtech/shenk/TodayScreen.kt');

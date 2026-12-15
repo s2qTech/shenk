@@ -1,5 +1,12 @@
 package io.s2qtech.shenk.sync
 
+import androidx.room.withTransaction
+import io.s2qtech.shenk.model.CoachResult
+import io.s2qtech.shenk.model.buildCoachContext
+import io.s2qtech.shenk.model.decodeRoutineTemplate
+import io.s2qtech.shenk.model.activePolicy
+import io.s2qtech.shenk.model.goalDescription
+
 import io.s2qtech.shenk.model.CoachPlanPatchEngine
 import io.s2qtech.shenk.model.PlanPatchPreview
 import io.s2qtech.shenk.model.SharedEntityOwner
@@ -69,6 +76,30 @@ class PlanCollaborationRepository(
 
     suspend fun preview(text: String): PlanPatchPreview =
         CoachPlanPatchEngine.preview(text, records.allRecords())
+
+    fun observeCoachRoutines() = records.observeActive("routine_templates").map { all ->
+        all.mapNotNull { decodeRoutineTemplate(it).routine }.filter { it.executable }.sortedBy { it.title }
+    }
+
+    fun observeCoachGoals() = records.observeActive("goal_sets").map { all ->
+        (activePolicy(all, "goal_sets", LocalDate.now())?.data?.get("goals") as? JsonArray)
+            .orEmpty().mapNotNull { (it as? JsonObject)?.let(::goalDescription) }
+    }
+
+    suspend fun confirmCoachDraft(draft: CoachResult.Draft, today: LocalDate = LocalDate.now()): AppliedPlanPatch =
+        records.database.withTransaction {
+            val all = records.allRecords()
+            val fresh = runCatching { buildCoachContext(all, draft.context.request, today) }.getOrNull()
+            check(fresh?.baseline == draft.context.baseline) { "coach_stale" }
+            val key = draft.context.source?.key?.storageKey
+            check(key == null || records.database.conflicts().get(key) == null) { "coach_conflict" }
+            val text = draft.patch.toString()
+            val preview = CoachPlanPatchEngine.preview(text, all)
+            val entity = if (draft.context.goals) "goal_sets" else "routine_templates"
+            check(preview.valid && preview.added == 1 && preview.changes.singleOrNull()?.entity == entity &&
+                all.none { it.entity == entity && it.id == preview.changes.single().id }) { "coach_stale" }
+            applyInternal(text, sourceDraft = null)
+        }
 
     fun observeImportStatus(): Flow<PlanImportStatus> = records.observeActive("plan_import_batches").map { batches ->
         val latest = batches.maxByOrNull { it.data.text("appliedAt").orEmpty() }
@@ -182,18 +213,20 @@ class PlanCollaborationRepository(
         return AppliedPlanPatch(batchId, preview.added, preview.updated, preview.deleted)
     }
 
-    suspend fun undoLatest(): String {
+    suspend fun undoLatest(expectedBatchId: String? = null): String = records.database.withTransaction {
         val all = records.allRecords()
         val latest = all
             .filter { it.entity == "plan_import_batches" && it.deletedAt == null }
             .maxByOrNull { it.data.text("appliedAt").orEmpty() }
             ?: error("没有可撤销的计划草案。")
+        check(expectedBatchId == null || latest.id == expectedBatchId) { "已有更新的计划草案。" }
         check(latest.data.text("status") == "applied") { "最近一次计划草案已经撤销。" }
         val before = latest.data["beforeSnapshots"]?.jsonObject ?: error("草案缺少撤销快照。")
         val after = latest.data["afterSnapshots"]?.jsonObject ?: error("草案缺少应用快照。")
         val currentByKey = all.associateBy { it.key.storageKey }
         after.forEach { (key, snapshot) ->
             val current = currentByKey[key] ?: error("计划记录已经变化，不能安全撤销。")
+            check(records.database.conflicts().get(key) == null) { "请先处理同步冲突。" }
             val expected = snapshot.jsonObject
             if (current.data != expected["data"]?.jsonObject || current.deletedAt != expected.nullableText("deletedAt")) {
                 error("计划记录已经在草案应用后被修改，不能覆盖后续变更。")
@@ -217,7 +250,7 @@ class PlanCollaborationRepository(
         })
         outgoing += undoneBatch
         records.persistBatchAndEnqueue(outgoing, SharedEntityOwner.PLANNING)
-        return latest.id
+        latest.id
     }
 
     suspend fun generateWeeklyFeedback(today: LocalDate = LocalDate.now()): WeeklyFeedback {

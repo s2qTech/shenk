@@ -63,6 +63,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.s2qtech.shenk.model.PatchChangeAction
 import io.s2qtech.shenk.model.PlanPatchPreview
+import io.s2qtech.shenk.model.goalDescription
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import io.s2qtech.shenk.sync.PlanCollaborationRepository
 import io.s2qtech.shenk.sync.PlanImportStatus
 import io.s2qtech.shenk.sync.SyncScheduler
@@ -73,7 +76,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-private enum class PlanningAction { IMPORT, FEEDBACK }
+private enum class PlanningAction { COACH, IMPORT, FEEDBACK }
 
 @Composable
 fun PlanningRoute(
@@ -104,8 +107,13 @@ fun PlanningRoute(
     ) {
         when (action) {
             null -> PlanningActionChooser(
+                onCoach = { action = PlanningAction.COACH },
                 onImport = { action = PlanningAction.IMPORT },
                 onFeedback = { action = PlanningAction.FEEDBACK },
+            )
+            PlanningAction.COACH -> CoachWorkspace(
+                repository, (context.applicationContext as ShenkApplication).dailyReviewRepository,
+                onBack = { action = null },
             )
             PlanningAction.IMPORT -> PlanInbox(
                 modifier = Modifier,
@@ -206,6 +214,7 @@ fun PlanningRoute(
 
 @Composable
 private fun PlanningActionChooser(
+    onCoach: () -> Unit,
     onImport: () -> Unit,
     onFeedback: () -> Unit,
 ) {
@@ -216,7 +225,15 @@ private fun PlanningActionChooser(
             .padding(start = 22.dp, top = 2.dp, end = 22.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        SheetHeader("计划", "导入指定计划，或生成近期复盘资料。")
+        SheetHeader("计划", "管理目标和训练方案，回顾近期表现。")
+        SecondaryActionRow(
+            icon = Icons.Rounded.AutoAwesome,
+            title = "身刻教练",
+            subtitle = "调整个人目标或训练动作，确认后生效",
+            onClick = onCoach,
+            testTag = "open-coach",
+            highlighted = true,
+        )
         SecondaryActionRow(
             icon = Icons.Rounded.ContentPaste,
             title = "导入指定计划",
@@ -225,7 +242,7 @@ private fun PlanningActionChooser(
             testTag = "open-plan-import",
         )
         SecondaryActionRow(
-            icon = Icons.Rounded.AutoAwesome,
+            icon = Icons.Rounded.ContentCopy,
             title = "生成近期复盘",
             subtitle = "整理近期执行与身体反馈",
             onClick = onFeedback,
@@ -282,6 +299,12 @@ private fun PlanInbox(
             result.errors.forEach { error -> MessageLine(error, error = true) }
             result.warnings.forEach { warning -> MessageLine(warning, error = false) }
             if (result.valid) {
+                (result.patch?.get("goalSets") as? JsonArray)?.forEach { item ->
+                    val targets = (item as? JsonObject)?.get("goals") as? JsonArray
+                    targets?.forEach { goal ->
+                        Text(goalDescription(goal as JsonObject))
+                    }
+                }
                 result.changes.forEach { change ->
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
@@ -327,10 +350,11 @@ private fun PlanInbox(
 }
 
 @Composable
-private fun PlanningSubpageHeader(
+internal fun PlanningSubpageHeader(
     title: String,
     subtitle: String,
     onBack: () -> Unit,
+    backLabel: String = "返回计划",
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         TextButton(
@@ -339,7 +363,7 @@ private fun PlanningSubpageHeader(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 8.dp),
         ) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
-            Text("返回计划")
+            Text(backLabel)
         }
         Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary)
@@ -452,6 +476,7 @@ private fun kotlinx.coroutines.CoroutineScope.applyPatch(
 private fun entityName(entity: String): String = when (entity) {
     "plan_templates" -> "计划模板"
     "routine_templates" -> "训练方案"
+    "goal_sets" -> "个人目标"
     "daily_plan_items" -> "日计划"
     "plan_adjustments" -> "计划调整"
     else -> entity

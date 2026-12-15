@@ -3,7 +3,7 @@
   "info": {
     "title": "Shenk Cloud API",
     "version": "2.0",
-    "description": "Additive Contract v2 API. Contract v1 remains accepted during migration; omitted contractVersion is treated as 1.0."
+    "description": "Additive Contract v2 API on Aliyun ECS. Contract v1 remains accepted. An omitted contractVersion is treated as 1.0."
   },
   "x-shenk-supported-contract-versions": ["1.0", "2.0"],
   "x-shenk-entity-owners": {
@@ -14,7 +14,7 @@
     "planning_exchange": ["planning_runs", "coach_plan_patches"],
     "asset": ["media_assets"]
   },
-  "servers": [{ "url": "https://shenke-cloud-db.sq-muyi.workers.dev/api" }],
+  "servers": [{ "url": "https://api.shenk.top/api", "description": "Aliyun ECS" }],
   "paths": {
     "/health": {
       "get": {
@@ -61,6 +61,31 @@
           "400": { "$ref": "#/components/responses/ContractError" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "description": "Client role cannot use the AI review proxy" }
+        }
+      }
+    },
+    "/ai/coach-proposals": {
+      "post": {
+        "security": [{ "bearerAuth": [] }],
+        "description": "ECS encrypted queue. No business writes. Reusing the same job and input returns the existing task.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoachRequest" } } } },
+        "responses": {
+          "200": { "description": "Existing task", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoachResponse" } } } },
+          "202": { "description": "Queued or running", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoachResponse" } } } },
+          "400": { "$ref": "#/components/responses/ContractError" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "description": "Requires shenk or admin" },
+          "409": { "description": "Different input for existing job" }
+        }
+      }
+    },
+    "/ai/coach-proposals/{jobId}": {
+      "get": {
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "name": "jobId", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^coach_[a-f0-9]{64}$" } }],
+        "responses": {
+          "200": { "description": "Proposal status", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CoachResponse" } } } },
+          "404": { "description": "Unknown proposal" }
         }
       }
     },
@@ -159,11 +184,71 @@
         "properties": { "provider": { "$ref": "#/components/schemas/AiProvider" } },
         "additionalProperties": false
       },
+      "CoachRequest": {
+        "type": "object", "additionalProperties": false,
+        "required": ["jobId", "inputDigest", "provider", "snapshot"],
+        "properties": {
+          "jobId": { "type": "string", "pattern": "^coach_[a-f0-9]{64}$" },
+          "inputDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+          "provider": { "$ref": "#/components/schemas/AiProvider" },
+          "retry": { "type": "boolean" },
+          "snapshot": {
+            "type": "object", "additionalProperties": false, "description": "At most 16384 UTF-8 bytes. No chat history. Array references are one-based.",
+            "required": ["schema", "task", "date", "request", "goals", "steps", "context"],
+            "dependentRequired": { "question": ["answer"], "answer": ["question"] },
+            "if": { "properties": { "task": { "const": "routine" } } },
+            "then": { "required": ["routine"], "properties": { "steps": { "minItems": 1 } } },
+            "else": { "not": { "required": ["routine"] }, "properties": { "steps": { "maxItems": 0 } } },
+            "properties": {
+              "schema": { "const": "coach_context/v1" }, "task": { "enum": ["goals", "routine"] },
+              "date": { "type": "string", "format": "date" },
+              "request": { "type": "string", "minLength": 1, "maxLength": 300 },
+              "question": { "enum": ["target", "duration", "movement", "constraint"] },
+              "answer": { "type": "string", "minLength": 1, "maxLength": 160 },
+              "goals": { "type": "array", "maxItems": 24, "items": { "type": "object" } },
+              "routine": {
+                "type": "object", "additionalProperties": false, "required": ["scene", "role"],
+                "description": "Present only for routine tasks. Read-only, selected from the published version.",
+                "properties": {
+                  "scene": { "enum": ["home", "walk", "recovery", "travel"] },
+                  "role": { "enum": ["main", "warmup", "stretch", "cooldown", "recovery", "auxiliary"] }
+                }
+              },
+              "steps": { "type": "array", "maxItems": 60, "items": { "type": "object" } },
+              "context": {
+                "type": "object", "additionalProperties": false, "required": ["training", "checkins", "trend", "boundaries"],
+                "properties": {
+                  "training": { "type": "array", "maxItems": 28 }, "checkins": { "type": "array", "maxItems": 28 },
+                  "trend": { "type": "object" }, "boundaries": { "type": "object" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "CoachResponse": {
+        "type": "object", "required": ["state", "jobId", "proposal"],
+        "properties": {
+          "state": { "enum": ["RUNNING", "SUCCEEDED", "FAILED"] }, "jobId": { "type": "string" },
+          "error": { "type": ["string", "null"] },
+          "proposal": { "oneOf": [
+            { "type": "null" },
+            { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "out_of_scope" } } },
+            { "type": "object", "additionalProperties": false, "required": ["kind", "question"], "properties": { "kind": { "const": "clarify" }, "question": { "enum": ["target", "duration", "movement", "constraint"] } } },
+            { "type": "object", "additionalProperties": false, "required": ["kind", "reason", "items", "omit"], "properties": {
+              "kind": { "const": "proposal" }, "reason": { "enum": ["request", "recovery", "continuity", "availability"] },
+              "omit": { "type": "array", "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
+              "items": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "object", "description": "Existing source index with optional target or seconds, or new metric/target/unit or name/seconds. Routine rows may also specify reps (1-999) with optional sets (1-99) as display guidance. Timer seconds are separate. All original indices must appear exactly once across items and omit." } }
+            } }
+          ] }
+        }
+      },
       "DailyReviewSnapshot": {
         "type": "object",
         "required": ["schema", "contractVersion", "date", "missingCriticalFields", "records"],
         "properties": {
           "schema": { "const": "daily_review_snapshot" },
+          "reviewPolicyVersion": { "type": "integer", "minimum": 1 },
           "contractVersion": { "const": "2.0" },
           "date": { "type": "string", "format": "date" },
           "missingCriticalFields": { "type": "array", "items": { "type": "string" } },

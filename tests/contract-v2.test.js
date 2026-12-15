@@ -128,6 +128,27 @@ test("planning exchange fixtures stay pending and cannot imply formal applicatio
   assert.equal(draft.snapshotDigest, run.snapshotDigest);
 });
 
+test("ECS is the only advertised API and mobile coach output stays outside the review writer", () => {
+  for (const api of [readJson("v1", "openapi.json"), openApi]) {
+    assert.deepEqual(api.servers.map(server => server.url), ["https://api.shenk.top/api"]);
+  }
+  const submit = openApi.paths["/ai/coach-proposals"].post;
+  const poll = openApi.paths["/ai/coach-proposals/{jobId}"].get;
+  for (const endpoint of [submit, poll]) assert.deepEqual(endpoint.security, [{ bearerAuth: [] }]);
+  const snapshot = openApi.components.schemas.CoachRequest.properties.snapshot;
+  assert.equal(snapshot.additionalProperties, false);
+  assert.deepEqual(snapshot.then.required, ["routine"]);
+  assert.deepEqual(snapshot.properties.routine.properties.scene.enum, schema.$defs.routineTemplate.properties.scene.enum);
+  assert.deepEqual(snapshot.properties.routine.properties.role.enum, schema.$defs.routineTemplate.properties.role.enum);
+  const goals = schema.$defs.coachPlanPatch.properties.goalSets;
+  assert.equal(goals.items.$ref, "#/$defs/goalSet");
+  assert.equal(goals.maxItems, 1);
+  const { proposal, patch } = fixtures.mobileCoach;
+  assert.equal(patch.goalSets[0].goals[0].target, proposal.items[0].target);
+  assert.deepEqual(openApi["x-shenk-entity-owners"].ai_review, ["daily_reviews"]);
+  assert.ok(openApi["x-shenk-entity-owners"].planning.includes("goal_sets"));
+});
+
 test("Contract fixtures contain no credential-shaped fields", () => {
   const fixtureText = JSON.stringify(fixtures);
   assert.doesNotMatch(fixtureText, /api[_-]?key|access[_-]?token|bearer\s|password|migration[_-]?code/i);

@@ -14,6 +14,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -190,6 +192,48 @@ class DailyReviewRepositoryInstrumentedTest {
             assertNotEquals(first.inputDigest, second.inputDigest)
             assertEquals("SUPERSEDED", database.aiReviewJobs().find(TEST_DATE.toString(), first.inputDigest)?.state)
             assertEquals("PENDING", database.aiReviewJobs().find(TEST_DATE.toString(), second.inputDigest)?.state)
+        }
+    }
+
+    @Test
+    fun mobileCoachBindsKeysToTestedEndpointAndPollsWithoutSavingAPlan() {
+        runBlocking {
+            preferences.setApiBase("https://example.invalid/api")
+            secrets.put(SecretName.SHENK_TOKEN, "synthetic-cloud")
+            secrets.put(SecretName.AI_PROVIDER_KEY, "synthetic-default")
+            val custom = AiProviderSettings("openai_compatible", "https://model.invalid/v1", "synthetic-model")
+            val calls = mutableListOf<String>()
+            val api = object : EcsCoachApi {
+                override suspend fun connectionTest(request: JsonObject): JsonObject {
+                    calls += "test"
+                    check(request.toString().contains("synthetic-custom") && !request.toString().contains("synthetic-default"))
+                    return Json.parseToJsonElement("""{"ok":true,"provider":"openai_compatible","model":"synthetic-model"}""").jsonObject
+                }
+                override suspend fun dailyReview(request: JsonObject): JsonObject = error("wrong route")
+                override suspend fun dailyReviewJob(jobId: String): JsonObject = error("wrong route")
+                override suspend fun submitCoach(request: JsonObject): JsonObject {
+                    calls += "submit"
+                    check(request.toString().contains("synthetic-custom") && !request.toString().contains("synthetic-default"))
+                    return buildJsonObject {
+                        put("jobId", request.getValue("jobId"))
+                        put("state", JsonPrimitive("RUNNING"))
+                    }
+                }
+                override suspend fun pollCoach(jobId: String): JsonObject {
+                    calls += "poll"
+                    return Json.parseToJsonElement("""{"state":"SUCCEEDED","jobId":"$jobId","proposal":{"kind":"proposal","items":[{"metric":"每周步行","target":2,"unit":"次"}],"omit":[],"reason":"request"}}""").jsonObject
+                }
+            }
+            reviews = DailyReviewRepository(database, records, preferences, secrets, apiFactory = { _, _, _ -> api })
+            assertTrue(runCatching { reviews.testAndConfigureProvider(custom, null) }.isFailure)
+            assertTrue(calls.isEmpty())
+            assertTrue(reviews.testAndConfigureProvider(custom, "synthetic-custom"))
+            assertEquals(custom, reviews.providerSettings())
+            val result = reviews.propose(io.s2qtech.shenk.model.CoachRequest("改为每周步行两次"))
+            assertTrue(result is io.s2qtech.shenk.model.CoachResult.Draft)
+            assertEquals(listOf("test", "submit", "poll"), calls)
+            assertEquals(0, database.records().count())
+            assertEquals(0, database.outbox().count())
         }
     }
 

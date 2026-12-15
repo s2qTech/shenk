@@ -273,7 +273,9 @@ function upsert(api, entity, data) {
   };
   api.state.records = api.mergeSharedRecords(api.state.records, cloud, { source: "cloud" });
   assert.equal(api.state.records.daily_plan_items[0].deletedAt, "2099-06-07T18:00:00.000Z");
-  assert.equal(api.state.records.daily_plan_items[0].syncState, "clean");
+  assert.equal(api.state.records.daily_plan_items[0].syncState, "conflict");
+  assert.equal(api.state.records.daily_plan_items[0].conflict.localRecord.deletedAt, null);
+  assert.equal(api.state.records.daily_plan_items[0].conflict.localRecord.data.title, "Will be deleted");
 }
 
 {
@@ -407,6 +409,8 @@ function upsert(api, entity, data) {
   reset(api);
   const session = {
     id: "session_strength_draft",
+    calendarVisible: true,
+    countsTowardTraining: true,
     date: "2099-06-04",
     dailyPlanItemId: "daily_strength_draft",
     routineId: "routine_strength_001",
@@ -437,6 +441,8 @@ function upsert(api, entity, data) {
   reset(api);
   const session = {
     id: "session_strength_001",
+    calendarVisible: true,
+    countsTowardTraining: true,
     date: "2099-06-03",
     dailyPlanItemId: "daily_strength_001",
     routineId: "routine_strength_001",

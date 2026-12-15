@@ -48,7 +48,7 @@ object SystemTimeSource : TimeSource {
 }
 
 class LocalFirstRepository(
-    private val database: ShenkDatabase,
+    internal val database: ShenkDatabase,
     private val localDeviceId: String? = null,
     private val timeSource: TimeSource = SystemTimeSource,
     private val nextId: () -> String = { UUID.randomUUID().toString() },

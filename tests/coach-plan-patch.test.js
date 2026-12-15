@@ -212,6 +212,8 @@ function routinePatch(overrides = {}) {
   };
   const preview = api.previewPlanPatch(patch);
   assert.equal(preview.valid, true);
+  assert.equal(api.previewPlanPatch({ ...patch, goalSets: [{}] }).valid, false, "unsupported goal edits must block the entire mixed patch");
+  assert.equal(api.previewPlanPatch({ ...patch, goalSets: [] }).valid, true);
   assert.equal(preview.dailyPreviewCounts.delete, 0);
   assert.equal(preview.adjustmentPreview.delete, 0);
   assert.equal(preview.routinePreview.update, 1);

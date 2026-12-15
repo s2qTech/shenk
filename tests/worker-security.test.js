@@ -251,6 +251,7 @@ async function run() {
   assert.match(systemPrompt, /用户可直接阅读的简短中文事实/);
   assert.match(systemPrompt, /禁止输出 estimatedMinutes、durationSec、status_checkin、calf_ankle/);
   assert.doesNotMatch(systemPrompt, /今天怎么做/);
+  assert.match(systemPrompt, /身刻教练规则 v1/);
   assert.doesNotMatch(JSON.stringify(body), /fixture-secret/);
   }
 
@@ -475,7 +476,48 @@ async function run() {
     const { body } = await readDailyReviewStatus(worker, env, dailyJobFields("2099-01-02").jobId);
     assert.equal(response.status, 202);
     assert.equal(accepted.state, "RUNNING");
-    assert.equal(body.review.localSuggestion, null);
+  assert.equal(body.review.localSuggestion, null);
+}
+
+{
+  let outbound;
+  const worker = loadWorker(async (_, options) => {
+    outbound = JSON.parse(options.body);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      conclusion: "已完成。", actions: ["下次按原安排。"], evidence: ["完成步行。"]
+    }) } }] });
+  });
+  const env = dailyReviewWorkflowEnv(worker, aiJobDb());
+  const date = "2099-01-07";
+  const records = [
+    { entity: "daily_plan_items", id: "omit-me", data: { date, title: "旧方案" } },
+    { entity: "plan_adjustments", data: { date, toSnapshot: { date, title: "调整后", note: "omit-me" } } },
+    { entity: "training_logs", data: { date, type: "easy_walk", status: "completed", notes: "omit-me" } },
+    { entity: "status_checkins", data: { date, pain: [{ region: "knee", severity: 2, text: "omit-me" }] } },
+    { entity: "goal_sets", data: { lifecycle: "published", effectiveFrom: date, goals: [{ metric: "步行", target: 3, notes: "omit-me" }] } },
+    { entity: "body_metrics", data: { date: "2098-01-01", context: "omit-me" } },
+    { entity: "daily_reviews", data: { date, conclusion: "omit-me" } },
+    ...Array.from({ length: 320 }, () => ({ entity: "training_logs", data: { date: "2099-01-06", type: "步行", durationSec: 500 } }))
+  ];
+  const response = await worker.fetch(request("https://worker.example/api/ai/daily-review", {
+    method: "POST", headers: { Authorization: "Bearer valid", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...dailyJobFields(date),
+      provider: { id: "openai_compatible", baseUrl: "https://provider.example/v1", model: "fixture", apiKey: "fixture-secret" },
+      snapshot: { schema: "daily_review_snapshot", contractVersion: "2.0", date, history: "omit-me", records }
+    })
+  }), env);
+  assert.equal(response.status, 202);
+  await readDailyReviewStatus(worker, env, dailyJobFields(date).jobId);
+  assert.equal(outbound.thinking, undefined);
+  assert.equal(outbound.reasoning_effort, undefined);
+  assert.equal(outbound.max_tokens, 4096);
+  assert.equal(outbound.messages.length, 2);
+  const input = outbound.messages[1].content;
+  assert.ok(Buffer.byteLength(input) <= 24 * 1024);
+  assert.equal(JSON.parse(input).contextLimited, true);
+  assert.doesNotMatch(input, /omit-me|旧方案|fixture-secret/);
+  for (const fact of ["调整后", "completed", "knee", "target"]) assert.ok(input.includes(fact));
   }
 
 {

@@ -5,7 +5,7 @@
     "version": "1.0",
     "description": "Shared API for Shenk and home-training-timer. Legacy clients may omit contractVersion; new clients send 1.0."
   },
-  "servers": [{ "url": "https://shenke-cloud-db.sq-muyi.workers.dev/api" }],
+  "servers": [{ "url": "https://api.shenk.top/api", "description": "Aliyun ECS" }],
   "paths": {
     "/health": {
       "get": {

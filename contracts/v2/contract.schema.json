@@ -476,6 +476,7 @@
         "effectiveFrom": { "$ref": "#/$defs/isoDate" },
         "effectiveTo": { "$ref": "#/$defs/isoDate" },
         "replaceMode": { "const": false, "default": false },
+        "goalSets": { "type": "array", "maxItems": 1, "items": { "$ref": "#/$defs/goalSet" } },
         "planTemplates": { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/planTemplate" }, { "$ref": "#/$defs/explicitDelete" }] } },
         "routineTemplates": { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/routineTemplate" }, { "$ref": "#/$defs/explicitDelete" }] } },
         "dailyPlanItems": { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/dailyPlanItem" }, { "$ref": "#/$defs/explicitDelete" }] } },

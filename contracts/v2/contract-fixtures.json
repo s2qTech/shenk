@@ -258,6 +258,19 @@
       }
     }
   ],
+  "mobileCoach": {
+    "snapshot": {
+      "schema": "coach_context/v1", "date": "2099-01-01", "task": "goals",
+      "request": "把每周步行的目标从两次调整到三次",
+      "goals": [{ "metric": "每周步行", "target": 2, "unit": "次" }], "steps": [],
+      "context": { "training": [], "checkins": [], "trend": {}, "boundaries": {} }
+    },
+    "proposal": { "kind": "proposal", "reason": "request", "items": [{ "source": 1, "target": 3 }], "omit": [] },
+    "patch": {
+      "schema": "coach_plan_patch", "contractVersion": "2.0", "effectiveFrom": "2099-01-01",
+      "goalSets": [{ "id": "synthetic_goal_v2", "version": "2", "lifecycle": "published", "effectiveFrom": "2099-01-01", "goals": [{ "metric": "每周步行", "target": 3, "unit": "次" }] }]
+    }
+  },
   "coachPlanPatch": {
     "schema": "coach_plan_patch",
     "contractVersion": "2.0",

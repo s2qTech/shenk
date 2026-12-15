@@ -1,8 +1,12 @@
 # 开发约束边界
 
+> 2026-12-12 U2 补充决定覆盖下文早期单端范围。网页与 Android 均支持简评、目标和动作方案，模型密钥各端独立，草案由发起端逐次确认，仅同步生效结果和审计。详见 [U2 双端约定](unified-ui.md)。
+
 更新日期：2026-07-17
 
 本文是身刻、`home-training-timer`、Cloudflare Worker 和原生 Android 客户端的强制约束。仓库入口和优先级见根目录 `AGENTS.md`，机器可读摘要见 `governance/guardrails.json`。除非用户明确批准变更，并同步更新数据契约、ADR、迁移和测试，否则不得绕过。
+
+2026-11-06：用户批准[维护与 ECS 迁移计划](maintenance-and-ecs-migration-plan.md)及 [ADR 0010](adr/0010-ecs-migration-and-maintenance.md)。以下 Worker/D1 职责在切换后由服务端适配层继续承担，不能因换平台削弱认证、校验、事务、审计或加密语义。R0 只改规范，Cloudflare 仍是生产基线；GitHub 人工下载的过渡在 C1 实施。
 
 ## 1. 产品职责
 
@@ -52,9 +56,9 @@
 - patch 缺失字段或空数组必须是 no-op；只有显式 delete/tombstone 才可删除。
 - 删除预览非零时必须二次确认。
 - 新 routine 必须显式包含 `scene` 和 `role`；禁止根据标题、trainingType、routineId 或动作内容推断、覆盖或批量迁移分类。
-- 高级 AI patch 可更新正式计划和 routine；日常兼容 AI 只可写 `daily_reviews`，并可在其中附带当日本地建议，不得写计划、调整、目标、策略或 routine。
+- 经预览确认的高级 AI patch 可更新正式计划、目标和 routine。日常兼容 AI 只可写 `daily_reviews`，并可在其中附带当日本地建议，不得写计划、调整、目标、策略或 routine。
 - 当存在当前有效正式计划时，日常兼容 AI 的本地建议必须被服务端剥离，并在客户端解析时继续受优先级保护。
-- 第一期高级 AI 协作只允许规范化摘要复制和 `coach_plan_patch` 粘贴；不得调用系统分享面板、绑定特定 AI 厂商或把外部回复绕过校验直接写入。
+- 按 [ADR 0011](adr/0011-mobile-coach-proposals.md) 在手机内生成目标及流程动作草案，保留规范化摘要复制和 `coach_plan_patch` 粘贴。两条路径都须校验、预览、逐次确认和审计，不得调用系统分享面板、绑定特定厂商或直接执行回复。
 - 后期 API、MCP 或 Skill 只能替换传输适配层，必须复用同一规划快照、patch schema、权限边界、整包校验、确认和审计语义。
 
 ## 4. 日历与正式记录
@@ -112,7 +116,7 @@
 
 ## 9. Web UI
 
-- 已确认的桌面日历是基线，不因代码重构随意换布局、配色或交互。
+- 2026-12-03 用户批准新版桌面布局配现有 App 米白／松绿主题的 Web 视觉实施，以 `outputs/web-app-style-20261203/today.png` 为基准；此授权覆盖旧桌面日历视觉冻结。只调整 Web 呈现与现有功能入口，保持存储、同步、记录确认、Contract 和独立计时器边界，验收与回退见 `docs/web-visual-redesign.md`。
 - 一个用户任务只保留一个主要入口；不得产生“正式记录”和“计时记录”两套相互竞争的历史系统。
 - 嵌入计时器应明确区分选择/预览态与执行态。
 - 设置中的日常操作、设备迁移和危险操作必须分级。
@@ -120,6 +124,8 @@
 - 桌面抽屉不得成为移动端的默认布局模板。
 
 ## 10. Android UI
+
+- 2026-12-12 U2 扩展已确认的米白、松绿、浅鼠尾草绿和男性步行插画。今日、日历和训练的主空间、操作坞及确认规则保留。手机用触控任务和底部预览，网页保持桌面布局和键盘操作。
 
 - 正式 Android 使用 Kotlin + Jetpack Compose；`mobile/` Capacitor 工程只是冻结原型。
 - Android 共用领域语义、schema、同步协议和 timer 行为 fixtures，不共用 Web 页面源码。

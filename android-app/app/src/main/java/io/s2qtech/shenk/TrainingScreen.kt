@@ -418,13 +418,7 @@ internal fun RoutineLibraryScreen(
                     .statusBarsPadding()
                     .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 4.dp),
             ) {
-                Text("训练", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "选择今天要执行的流程",
-                    color = MaterialTheme.colorScheme.secondary,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+                SpaceHeading("训练", "选择今天要执行的流程")
             }
             TrainingScenePager(
                 pagerState = scenePager,
@@ -460,6 +454,7 @@ internal fun RoutineLibraryScreen(
             },
         )
     }
+
 }
 
 @Composable
@@ -619,21 +614,19 @@ private fun RoutineListCard(
             }
             .testTag("routine-${routine.id}"),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        shadowElevation = 1.dp,
-        shape = RoundedCornerShape(24.dp),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.07f),
-        ),
+        shape = MaterialTheme.shapes.medium,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 13.dp, end = 8.dp, bottom = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(routine.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("${formatDuration(expandedSeconds)} · ${routine.steps.size} 个动作", color = MaterialTheme.colorScheme.secondary)
+            JournalIcon(Icons.Rounded.PlayArrow)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(routine.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("${routine.role.previewLabel} · ${formatDuration(expandedSeconds)} · ${routine.steps.size} 个动作",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
             }
             Icon(
                 Icons.AutoMirrored.Rounded.KeyboardArrowRight,

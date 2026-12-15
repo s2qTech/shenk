@@ -1,6 +1,51 @@
 {
   "schema": "shenk_project_guardrails/v1",
-  "updatedAt": "2026-08-22",
+  "updatedAt": "2026-12-16",
+  "unifiedUiDelivery": {
+    "package": "U2",
+    "scope": "extend_approved_web_and_native_ui_including_coach",
+    "coachClients": ["android", "web"],
+    "providerCredentials": "per_client_never_synced",
+    "proposalConfirmation": "origin_client_only",
+    "productionDeploymentAuthorized": true
+  },
+  "coachDelivery": {
+    "decision": "docs/adr/0011-mobile-coach-proposals.md",
+    "scope": ["daily_review", "personal_goals", "routine_steps"],
+    "transport": ["ecs_proposal", "clipboard"],
+    "requiresPreviewAndConfirmation": true,
+    "productionDeploymentAuthorized": true
+  },
+  "domainEndpointDelivery": {
+    "status": "web_live_rc5_published_installed_verified",
+    "webOrigin": "https://web.shenk.top",
+    "apiOrigin": "https://api.shenk.top",
+    "androidSourceBase": "507f4a4deb1559c5194e741468f29c9c322b1fe4",
+    "preserveEcsCursorIdentity": true,
+    "newGitCommitAuthorized": true,
+    "androidSourceRevision": "4c2b36347e2f18f873c27d8d76439a465ce79408",
+    "androidVersionName": "1.0.0-rc.5",
+    "androidVersionCode": 15,
+    "record": "docs/ecs-domain-endpoints.md"
+  },
+  "webHostingDelivery": {
+    "status": "ecs_static_site_live_verified",
+    "origin": "https://web.shenk.top",
+    "apiOrigin": "https://api.shenk.top",
+    "release": "web-20261211-r2",
+    "sourceCommit": "cd97a4dcbe9118993fb3daeb8894a745e42eda4f",
+    "scope": "existing_pages_release_with_hosting_adaptations_only",
+    "legacyPagesRetained": true,
+    "workInProgressFeaturesReleased": false,
+    "record": "docs/ecs-domain-endpoints.md"
+  },
+  "webVisualDelivery": {
+    "package": "U1",
+    "status": "local_implementation_verified_not_deployed",
+    "scope": "web_presentation_and_existing_feature_navigation",
+    "plan": "docs/web-visual-redesign.md",
+    "productionDeploymentAuthorized": false
+  },
   "activeDelivery": {
     "phase": "android_phase_1_complete",
     "progress": "9/9",
@@ -15,6 +60,28 @@
     "androidBuildJdk": "25",
     "androidMinimumApi": 36,
     "capacitorStatus": "frozen_prototype"
+  },
+  "followUpDelivery": {
+    "plan": "docs/maintenance-and-ecs-migration-plan.md",
+    "decision": "docs/adr/0010-ecs-migration-and-maintenance.md",
+    "currentPackage": "M1",
+    "status": "production_cutover_and_rc3_install_completed",
+    "legacyRelayOrigin": "https://api.shenk.top",
+    "nextPackage": "A1",
+    "priorityOverride": "2026-11-09: ECS deployment and phone usability first; preserve and pause unaccepted A1 work; S1/S2/C1/M1 migration gates remain required",
+    "effectiveRemainingOrder": ["S1", "S2", "C1", "M1", "A1", "P1"],
+    "webCompatibility": {
+      "defaultCreateContract": "1.0",
+      "versionMatchedWrites": true,
+      "readOnlyV2Entities": ["status_checkins", "coach_strategies"],
+      "coachV2Writes": ["daily_reviews", "goal_sets", "routine_templates", "plan_import_batches"]
+    },
+    "packageOrder": ["R0", "W1", "W2", "A1", "S1", "S2", "C1", "M1", "P1"],
+    "productionBackend": "ecs_node_typescript_sqlite_durable_jobs",
+    "targetBackend": "ecs_node_typescript_sqlite_durable_jobs",
+    "targetTransport": "domain_trusted_https",
+    "targetApkDistribution": "github_link_manual_install",
+    "productionCutoverCompleted": true
   },
   "canonicalDocuments": [
     "AGENTS.md",
@@ -105,7 +172,7 @@
     },
     {
       "id": "G-AI-003",
-      "rule": "Phase 1 advanced-AI exchange uses only provider-neutral clipboard copy/paste. Later API, MCP, or Skill integrations may replace transport only and must preserve the same normalized snapshot, coach_plan_patch, validation, confirmation, and audit semantics."
+      "rule": "Provider-neutral Android and Web proposals via ECS and clipboard fallback share normalized facts, coach_plan_patch validation, preview, explicit per-proposal confirmation and audit. Daily review cannot apply a proposal."
     },
     {
       "id": "G-SEC-001",

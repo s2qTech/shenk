@@ -100,6 +100,7 @@ fun SecondaryActionRow(
     modifier: Modifier = Modifier,
     testTag: String? = null,
     warning: Boolean = false,
+    highlighted: Boolean = false,
 ) {
     val accent = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     Surface(
@@ -108,9 +109,9 @@ fun SecondaryActionRow(
             .fillMaxWidth()
             .heightIn(min = 72.dp)
             .then(if (testTag == null) Modifier else Modifier.testTag(testTag)),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.medium,
+        border = if (highlighted) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
@@ -118,10 +119,14 @@ fun SecondaryActionRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                modifier = Modifier.size(36.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = if (warning) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
-                contentColor = accent,
+                modifier = Modifier.size(40.dp),
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = when {
+                    highlighted -> MaterialTheme.colorScheme.primary
+                    warning -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.primaryContainer
+                },
+                contentColor = if (highlighted) MaterialTheme.colorScheme.onPrimary else accent,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(icon, contentDescription = null, modifier = Modifier.size(21.dp))

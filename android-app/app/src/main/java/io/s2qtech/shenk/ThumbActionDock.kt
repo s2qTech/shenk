@@ -41,10 +41,9 @@ fun ThumbActionDock(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 18.dp, vertical = 10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(25.dp),
-        tonalElevation = 1.dp,
-        shadowElevation = 5.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        shadowElevation = 3.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(6.dp),
@@ -58,7 +57,7 @@ fun ThumbActionDock(
                         .weight(1f)
                         .heightIn(min = 52.dp)
                         .testTag(action.testTag),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(15.dp),
                     color = if (action.selected) {
                         MaterialTheme.colorScheme.primary
                     } else {
@@ -67,7 +66,7 @@ fun ThumbActionDock(
                     contentColor = if (action.selected) {
                         MaterialTheme.colorScheme.onPrimary
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.primary
                     },
                 ) {
                     Row(

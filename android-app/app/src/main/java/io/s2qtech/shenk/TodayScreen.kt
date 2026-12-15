@@ -20,8 +20,9 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,9 +66,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Brush
+
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -105,7 +106,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private enum class TodaySheet { MORNING, PRE_WORKOUT, RECORD_DAY, REMINDERS, CONNECTION, DAILY_REVIEW, SETTINGS, AI_SETTINGS, DATA_BACKUP, SYNC_CONFLICTS }
+private enum class TodaySheet { MORNING, PRE_WORKOUT, RECORD_DAY, REMINDERS, CONNECTION, DAILY_REVIEW, COACH, SETTINGS, AI_SETTINGS, DATA_BACKUP, SYNC_CONFLICTS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -382,8 +383,13 @@ fun TodayRoute(
                 state = dailyReviewState,
                 onQueued = { DailyReviewScheduler.enqueue(context) },
                 onOpenAiSettings = { sheet = TodaySheet.AI_SETTINGS },
+                onCoach = { sheet = TodaySheet.COACH },
                 onMessage = { message -> scope.launch { snackbar.showSnackbar(message) } },
             )
+        }
+        TodaySheet.COACH -> ShenkModalBottomSheet(onDismissRequest = { sheet = null }) {
+            CoachWorkspace(application.planCollaborationRepository, dailyReviewRepository,
+                onBack = { sheet = TodaySheet.DAILY_REVIEW }, backLabel = "返回今日简评")
         }
         TodaySheet.SETTINGS -> ShenkModalBottomSheet(onDismissRequest = { sheet = null }) {
             AppSettingsSheet(
@@ -477,32 +483,11 @@ private fun TodayScreen(
                 .statusBarsPadding()
                 .padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 18.dp),
         ) {
-            Column {
-                Text(
-                    text = "今天",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = date.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)),
-                    color = MaterialTheme.colorScheme.secondary,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-            Spacer(Modifier.height(16.dp))
-
-            if (!cloudConfigured) {
-                ShenkStatePanel(
-                    title = "尚未连接已有数据",
-                    message = "本机仍可正常记录；连接后会取回计划、记录和训练方案。",
-                    tone = ShenkStateTone.NEUTRAL,
-                    actionLabel = "连接",
-                    onAction = onConnect,
-                    modifier = Modifier.fillMaxWidth().testTag("cloud-setup-prompt"),
-                )
-                Spacer(Modifier.height(18.dp))
-            }
+            SpaceHeading(
+                if (records?.guidance?.source == GuidanceSource.ACTUAL) "今天的记录" else "今天，状态如何？",
+                date.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)),
+            )
+            Spacer(Modifier.height(18.dp))
 
             val guidance = records?.guidance
             if (guidance == null) {
@@ -519,7 +504,11 @@ private fun TodayScreen(
                     onRecordDay = onRecordDay,
                 )
             }
-            Spacer(Modifier.height(24.dp))
+            if (!cloudConfigured) {
+                Spacer(Modifier.height(12.dp))
+                CloudSetupPrompt(onClick = onConnect)
+            }
+            Spacer(Modifier.height(18.dp))
 
             MorningStatusSection(
                 records = records,
@@ -574,89 +563,60 @@ private fun GuidanceBlock(
     onTraining: () -> Unit,
     onRecordDay: () -> Unit,
 ) {
-    val darkTheme = isSystemInDarkTheme()
     val source = when (guidance.source) {
-        GuidanceSource.ACTUAL -> "今日已完成"
-        GuidanceSource.FORMAL_PLAN -> "今日计划"
+        GuidanceSource.ACTUAL -> "今日记录"
+        GuidanceSource.FORMAL_PLAN -> "正式计划"
         GuidanceSource.LOCAL_SUGGESTION -> "本地建议"
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = Color.Transparent,
-        shape = RoundedCornerShape(28.dp),
-        shadowElevation = 1.dp,
-        tonalElevation = 1.dp,
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.07f),
-        ),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.98f),
-                        ),
-                    ),
-                ),
-        ) {
-            Image(
-                painter = painterResource(R.drawable.today_path),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopEnd,
-                modifier = Modifier
-                    .matchParentSize()
-                    .alpha(if (darkTheme) 0.08f else 0.45f),
-            )
-            Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Surface(modifier = Modifier.size(7.dp), color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(50)) {}
-                    Text(source, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+    GuidanceSurface(Modifier.testTag("today-guidance")) {
+        Column {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val showArt = maxWidth >= 290.dp && LocalDensity.current.fontScale < 1.4f
+                val imageWidth = (maxWidth * 0.45f).coerceAtMost(174.dp)
+                if (showArt) {
+                    Box(Modifier.matchParentSize().clipToBounds()) {
+                        Image(
+                            painter = painterResource(R.drawable.today_walk),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.align(Alignment.BottomEnd)
+                                .offset(x = 9.dp, y = imageWidth * 0.55f)
+                                .requiredSize(width = imageWidth, height = imageWidth * 1.5f),
+                        )
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    Modifier.fillMaxWidth().heightIn(min = if (showArt) 156.dp else 0.dp)
+                        .padding(start = 20.dp, end = if (showArt) imageWidth * 0.82f else 20.dp, top = 18.dp, bottom = 16.dp),
                 ) {
-                    Text(
-                        guidance.title,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                     Surface(
-                        modifier = Modifier.size(46.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(17.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                        shape = MaterialTheme.shapes.extraSmall,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(guidanceIcon(guidance.trainingType), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Row(Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(guidanceIcon(guidance.trainingType), contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(source, style = MaterialTheme.typography.labelMedium)
                         }
                     }
-                }
-                guidance.estimatedMinutes?.let {
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        if (it <= 0) "不安排训练" else "约 $it 分钟",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-                guidance.note?.takeIf { it.isNotBlank() }?.let {
-                    Spacer(Modifier.height(12.dp))
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                when (TodayPrimaryActionResolver.resolve(guidance)) {
-                    TodayPrimaryAction.NONE -> Unit
-                    TodayPrimaryAction.RECORD_DAY -> {
-                        Spacer(Modifier.height(17.dp))
-                        TodayGuidanceButton("记录今日情况", onRecordDay, "today-record-day")
+                    Spacer(Modifier.height(9.dp))
+                    Text(guidance.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    guidance.estimatedMinutes?.let {
+                        Spacer(Modifier.height(3.dp))
+                        Text(if (it <= 0) "不安排训练" else "约 $it 分钟",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary)
                     }
+                    guidance.note?.takeIf { it.isNotBlank() }?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            when (TodayPrimaryActionResolver.resolve(guidance)) {
+                TodayPrimaryAction.NONE -> Unit
+                TodayPrimaryAction.RECORD_DAY -> Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                    TodayGuidanceButton("记录训练或休息", onRecordDay, "today-record-day")
                 }
             }
         }
@@ -668,7 +628,7 @@ private fun TodayGuidanceButton(label: String, onClick: () -> Unit, testTag: Str
     Button(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(testTag),
-        shape = RoundedCornerShape(19.dp),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Box(Modifier.fillMaxWidth()) {
             Text(label, modifier = Modifier.align(Alignment.Center), fontWeight = FontWeight.SemiBold)
@@ -757,9 +717,9 @@ internal fun CoachReviewSection(
                 ) {
                     when (displayState) {
                         is CoachReviewDisplayState.Completed -> {
-                            DeepSeekCoachIdentity(
+                            CoachIdentity(
                                 title = "今日简评已生成",
-                                subtitle = "DeepSeek · 结合今天与近期记录",
+                                subtitle = "身刻教练 · 结合今天与近期记录",
                             )
                             Text(
                                 displayState.review.conclusion,
@@ -778,7 +738,7 @@ internal fun CoachReviewSection(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                DeepSeekCoachIdentity(
+                                CoachIdentity(
                                     title = "正在生成今日简评",
                                     subtitle = "完成后会自动出现在这里",
                                     modifier = Modifier.weight(1f),
@@ -787,9 +747,9 @@ internal fun CoachReviewSection(
                             }
                         }
                         is CoachReviewDisplayState.Failure -> {
-                            DeepSeekCoachIdentity(
+                            CoachIdentity(
                                 title = "简评暂未完成",
-                                subtitle = "DeepSeek · 今日复盘",
+                                subtitle = "身刻教练 · 今日复盘",
                             )
                             Text(
                                 displayState.message,
@@ -803,13 +763,13 @@ internal fun CoachReviewSection(
                             )
                         }
                         CoachReviewDisplayState.Empty -> {
-                            DeepSeekCoachIdentity(
-                                title = "等待今天的记录",
-                                subtitle = "DeepSeek · 今日复盘",
+                            CoachIdentity(
+                                title = if (hasConfirmedDayRecord) "今天的记录已就绪" else "等待今天的记录",
+                                subtitle = "身刻教练 · 今日复盘",
                             )
                             Text(
                                 if (hasConfirmedDayRecord) {
-                                    "今日情况已确认，可以结合今天与近期状态生成简评。"
+                                    "身刻教练会结合今天的记录和近期状态生成简评。"
                                 } else {
                                     "请先确认今天的训练、休息或跳过情况，再生成简评。身体状态或测量不能代替今日情况。"
                                 },
@@ -846,23 +806,14 @@ private fun cloudConnectionMessage(error: Exception): String {
 
 @Composable
 private fun CloudSetupPrompt(onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag("cloud-setup-prompt"),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(20.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(18.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("连接已有数据", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("粘贴迁移码，取回计划、记录和方案", color = MaterialTheme.colorScheme.secondary)
-            }
-            FilledTonalButton(onClick = onClick, modifier = Modifier.testTag("cloud-connect-action")) { Text("连接") }
+    Row(Modifier.fillMaxWidth().testTag("cloud-setup-prompt").padding(start = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("尚未连接已有数据", style = MaterialTheme.typography.titleSmall)
+            Text("可先在本机记录，连接后取回计划和方案。", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary)
         }
+        TodaySecondaryActionButton("连接", onClick, Modifier.testTag("cloud-connect-action"))
     }
 }
 
@@ -876,9 +827,9 @@ internal fun MorningStatusSection(
     val statusLocked = isTodayStatusLocked(records?.guidance?.source)
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("body-status-card"),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(24.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.medium,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 17.dp),
@@ -888,7 +839,7 @@ internal fun MorningStatusSection(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column {
+        Column(Modifier.weight(1f)) {
             Text("身体状态", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Text(
                 if (records?.morning == null) "今天还没有记录" else "今天身体的起点",
@@ -920,7 +871,6 @@ internal fun MorningStatusSection(
             value = state?.sleepDurationMinutes?.let(::formatSleep) ?: "未记录",
             modifier = (if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f)).heightIn(min = 72.dp),
             icon = Icons.Rounded.Bedtime,
-            iconColor = MaterialTheme.colorScheme.primary,
             showDivider = !largeText,
         )
         StatusValue(
@@ -929,7 +879,6 @@ internal fun MorningStatusSection(
             modifier = (if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f)).heightIn(min = 72.dp),
             emphasis = statusColor(state?.energy, higherIsBetter = true),
             icon = Icons.Rounded.Bolt,
-            iconColor = Color(0xFF93AD45),
             showDivider = !largeText,
         )
         StatusValue(
@@ -938,7 +887,6 @@ internal fun MorningStatusSection(
             modifier = (if (largeText) Modifier.fillMaxWidth() else Modifier.weight(1f)).heightIn(min = 72.dp),
             emphasis = statusColor(state?.fatigue, higherIsBetter = false),
             icon = Icons.Rounded.WaterDrop,
-            iconColor = MaterialTheme.colorScheme.error,
             showDivider = !largeText,
         )
         StatusValue(
@@ -954,7 +902,6 @@ internal fun MorningStatusSection(
                 else -> MaterialTheme.colorScheme.onSurface
             },
             icon = Icons.AutoMirrored.Rounded.DirectionsWalk,
-            iconColor = if (firstPain != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         )
     }
     state?.pain?.takeIf { it.isNotEmpty() }?.let { pain ->
@@ -1114,7 +1061,6 @@ private fun StatusValue(
     modifier: Modifier = Modifier,
     emphasis: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
     icon: ImageVector,
-    iconColor: Color,
     showDivider: Boolean = false,
 ) {
     val dividerColor = MaterialTheme.colorScheme.outlineVariant
@@ -1134,9 +1080,14 @@ private fun StatusValue(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = iconColor)
-        Spacer(Modifier.height(9.dp))
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = emphasis)
+        Surface(shape = androidx.compose.foundation.shape.CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)) {
+            Icon(icon, contentDescription = null, modifier = Modifier.padding(7.dp).size(18.dp),
+                tint = if (emphasis == MaterialTheme.colorScheme.error) emphasis else MaterialTheme.colorScheme.primary)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(value, style = if (value.length > 5) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold, color = emphasis)
         Spacer(Modifier.height(5.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
     }

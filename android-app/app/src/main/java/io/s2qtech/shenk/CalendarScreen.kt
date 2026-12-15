@@ -1,7 +1,6 @@
 package io.s2qtech.shenk
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
@@ -59,7 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -111,7 +110,10 @@ fun CalendarScreen(
     val today = rememberCurrentDate()
     val rangeStart = remember(today) { today.minusMonths(6).withDayOfMonth(1) }
     val rangeEnd = remember(today) { today.plusMonths(6).withDayOfMonth(1).plusMonths(1).minusDays(1) }
-    val days by remember(repository, rangeStart, rangeEnd) { repository.observeRange(rangeStart, rangeEnd) }.collectAsState(initial = emptyList())
+    // Use the same range for the header, item count and keys throughout this composition.
+    val days = remember(repository, rangeStart, rangeEnd) {
+        repository.observeRange(rangeStart, rangeEnd)
+    }.collectAsState(initial = emptyList()).value
     var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
     var editing by remember { mutableStateOf<TrainingLog?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -124,13 +126,11 @@ fun CalendarScreen(
         (context.applicationContext as ShenkApplication).dailyReviewRepository
     }
     val listState = rememberLazyListState()
-    val visibleDate by remember(days) {
+    val visibleDate by remember(days, today) {
         derivedStateOf { days.getOrNull(listState.firstVisibleItemIndex)?.date ?: today }
     }
-    val visibleMonth by remember {
-        derivedStateOf { YearMonth.from(visibleDate) }
-    }
-    val todayVisible by remember {
+    val visibleMonth = YearMonth.from(visibleDate)
+    val todayVisible by remember(today) {
         derivedStateOf {
             listState.layoutInfo.visibleItemsInfo.any { item -> item.key == today }
         }
@@ -138,15 +138,13 @@ fun CalendarScreen(
     val agendaLaidOut by remember {
         derivedStateOf { listState.layoutInfo.totalItemsCount > 0 }
     }
-    val weekDistance by remember {
-        derivedStateOf {
-            val thisWeek = today.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
-            val visibleWeek = visibleDate.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
-            ChronoUnit.WEEKS.between(thisWeek, visibleWeek).toInt()
-        }
+    val weekDistance = remember(visibleDate, today) {
+        val thisWeek = today.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+        val visibleWeek = visibleDate.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+        ChronoUnit.WEEKS.between(thisWeek, visibleWeek).toInt()
     }
 
-    LaunchedEffect(days.size) {
+    LaunchedEffect(days.size, today) {
         if (days.isNotEmpty()) {
             val todayIndex = days.indexOfFirst { it.date == today }.coerceAtLeast(0)
             listState.scrollToItem((todayIndex - 2).coerceAtLeast(0))
@@ -167,6 +165,7 @@ fun CalendarScreen(
         ) {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
                 CalendarHeader(month = visibleMonth)
+                if (days.isEmpty()) return@Column
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().testTag("calendar-agenda"),
                     state = listState,
@@ -344,18 +343,8 @@ fun CalendarScreen(
 private fun CalendarHeader(
     month: YearMonth,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("日历", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
-        Text(
-            "${month.year}年${month.monthValue}月",
-            color = MaterialTheme.colorScheme.secondary,
-            fontWeight = FontWeight.Medium,
-        )
-    }
+    SpaceHeading("日历", "${month.year}年${month.monthValue}月",
+        Modifier.padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 14.dp))
 }
 
 @Composable
@@ -390,11 +379,15 @@ private fun AgendaDayRow(
     val isToday = day.date == today
     val source = day.guidance.source
     val accent = trainingColor(day.guidance.trainingType)
-    val suggestionStripe = MaterialTheme.colorScheme.outline.copy(alpha = 0.10f)
+    val rowColor = when {
+        isToday -> MaterialTheme.colorScheme.primaryContainer
+        source == GuidanceSource.LOCAL_SUGGESTION -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> MaterialTheme.colorScheme.surface
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp)
+            .padding(vertical = 4.dp)
             .testTag("calendar-day-${day.date}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -404,6 +397,8 @@ private fun AgendaDayRow(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = if (day.bodyMetrics.isEmpty()) 104.dp else 126.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .background(rowColor)
                 .clickable(onClick = onClick)
                 .clearAndSetSemantics {
                     role = Role.Button
@@ -426,21 +421,6 @@ private fun AgendaDayRow(
                     }
                 },
         ) {
-            if (source == GuidanceSource.LOCAL_SUGGESTION) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val gap = 14.dp.toPx()
-                    var x = -size.height
-                    while (x < size.width) {
-                        drawLine(
-                            color = suggestionStripe,
-                            start = Offset(x, size.height),
-                            end = Offset(x + size.height, 0f),
-                            strokeWidth = 3.dp.toPx(),
-                        )
-                        x += gap
-                    }
-                }
-            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -448,33 +428,14 @@ private fun AgendaDayRow(
                     .padding(horizontal = 14.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier
-                        .width(4.dp)
-                        .height(if (day.bodyMetrics.isEmpty()) 62.dp else 82.dp)
-                        .background(
-                            color = if (source == GuidanceSource.LOCAL_SUGGESTION) {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                            } else if (source == GuidanceSource.FORMAL_PLAN) {
-                                accent.copy(alpha = 0.72f)
-                            } else {
-                                accent
-                            },
-                            shape = RoundedCornerShape(2.dp),
-                        ),
-                )
-                Spacer(Modifier.width(10.dp))
-                Icon(
-                    imageVector = trainingIcon(day.guidance.trainingType),
-                    contentDescription = null,
-                    modifier = Modifier.size(32.dp),
-                    tint = if (source == GuidanceSource.LOCAL_SUGGESTION) {
-                        MaterialTheme.colorScheme.outline
-                    } else {
-                        accent
-                    },
-                )
-                Spacer(Modifier.width(10.dp))
+                Surface(
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    color = accent.copy(alpha = 0.09f),
+                    contentColor = if (source == GuidanceSource.LOCAL_SUGGESTION) MaterialTheme.colorScheme.secondary else accent,
+                ) {
+                    Icon(trainingIcon(day.guidance.trainingType), contentDescription = null, modifier = Modifier.padding(9.dp).size(21.dp))
+                }
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

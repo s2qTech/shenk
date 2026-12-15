@@ -36,6 +36,7 @@ data class PlanPatchPreview(
 object CoachPlanPatchEngine {
     private val json = Json { ignoreUnknownKeys = false }
     private val entityArrays = linkedMapOf(
+        "goalSets" to "goal_sets",
         "planTemplates" to "plan_templates",
         "routineTemplates" to "routine_templates",
         "dailyPlanItems" to "daily_plan_items",
@@ -69,6 +70,10 @@ object CoachPlanPatchEngine {
                 if (id.isNullOrBlank()) return@forEachIndexed
                 val current = existingByKey["$entity:$id"]
                 val deletion = item.isExplicitDelete()
+                if (entity == "goal_sets" && current != null) errors += "目标调整须使用新版本和新 ID。"
+                if (entity == "routine_templates" && !deletion &&
+                    (current?.data?.text("lifecycle") == "published" || current?.data?.text("immutable") == "true" || current?.data?.text("publishedAt") != null)
+                ) errors += "已发布方案须使用新 ID 和新版本。"
                 if (deletion && current == null) {
                     errors += "$arrayName[$index] 要删除的记录不存在：$id"
                     return@forEachIndexed
@@ -76,7 +81,8 @@ object CoachPlanPatchEngine {
                 changes += PlanPatchChange(
                     entity = entity,
                     id = id,
-                    title = item.text("title") ?: current?.data?.text("title") ?: id,
+                    title = if (entity == "goal_sets") "个人目标 · ${item.text("effectiveFrom").orEmpty()}"
+                        else item.text("title") ?: current?.data?.text("title") ?: id,
                     action = when {
                         deletion -> PatchChangeAction.DELETE
                         current == null || current.deletedAt != null -> PatchChangeAction.ADD
@@ -90,6 +96,7 @@ object CoachPlanPatchEngine {
             if ((patch["dailyPlanItems"] as? JsonArray)?.isEmpty() == true) add("dailyPlanItems 为空，本次不会修改日历。")
             if ((patch["planAdjustments"] as? JsonArray)?.isEmpty() == true) add("planAdjustments 为空，本次不会修改调整记录。")
         }
+        if (changes.map { it.entity to it.id }.distinct().size != changes.size) errors += "同一条记录不能在草案中重复出现。"
         if (changes.isEmpty() && errors.isEmpty()) errors += "草案没有需要写入的内容。"
         return PlanPatchPreview(patch, source, changes, errors.distinct(), warnings)
     }
@@ -130,6 +137,7 @@ object CoachPlanPatchEngine {
                 add("$name 必须是数组。")
                 return@forEach
             }
+            if (name == "goalSets" && value.size > 1) add("一次只能确认一个新目标版本。")
             value.forEachIndexed { index, element ->
                 val item = element as? JsonObject
                 if (item == null) add("$name[$index] 不是对象。")
@@ -144,6 +152,24 @@ object CoachPlanPatchEngine {
         if (id.isNullOrBlank()) errors += "$path.id 必填。"
         item.text("operation")?.let { operation ->
             if (operation !in setOf("upsert", "delete")) errors += "$path.operation 只能是 upsert 或 delete。"
+        }
+        if (name == "goalSets") {
+            val goals = item["goals"] as? JsonArray
+            if (item.isExplicitDelete() || item.text("lifecycle") != "published" ||
+                (item["id"] as? JsonPrimitive)?.isString != true ||
+                (item["version"] as? JsonPrimitive)?.isString != true ||
+                !item.text("effectiveFrom").isIsoDate() || item.text("version").isNullOrBlank() ||
+                item.text("version").orEmpty().length > 40 || goals.isNullOrEmpty() ||
+                goals.any { goal -> goal !is JsonObject || listOf("metric", "title", "name").none {
+                    (goal[it] as? JsonPrimitive)?.isString == true && !goal.text(it).isNullOrBlank()
+                } || goal.text("target").isNullOrBlank() || (goal["target"] as? JsonPrimitive)?.let {
+                    !it.isString && it.content.toDoubleOrNull()?.isFinite() != true
+                } == true }
+            ) errors += "$path 必须为包含指标、目标值、生效日和版本的完整新目标。"
+            item.text("effectiveTo")?.let {
+                if (!it.isIsoDate() || it < item.text("effectiveFrom").orEmpty()) errors += "$path 目标结束日期无效。"
+            }
+            return
         }
         if (item.isExplicitDelete()) return
         when (name) {

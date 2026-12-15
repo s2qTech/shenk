@@ -8,7 +8,7 @@
   const DEVICE_KEY = "training-assistant-v2:device-id";
   const SYNC_CONFIG_KEY = "training-assistant-v2:sync-config";
   const SYNC_PROFILE_KDF_ITERATIONS = 210000;
-  const DEFAULT_CLOUD_API_BASE = "https://shenke-cloud-db.sq-muyi.workers.dev/api";
+  const DEFAULT_CLOUD_API_BASE = "https://api.shenk.top/api";
   const DEFAULT_TIMER_URL = "https://s2qtech.github.io/home-training-timer/";
   const SHARED_SCHEMA_VERSION = "2026-06-19-001";
   const SHARED_CONTRACT_VERSION = "1.0";
@@ -16,6 +16,8 @@
   const AUTO_PUSH_RETRY_DELAYS = [5000, 15000, 60000];
   const LEGACY_CHECKPOINT_INTERVAL_MS = 15 * 60 * 1000;
   const LEGACY_CHECKPOINT_META_KEY = "legacy-snapshot-checkpoint-v2";
+  const SYNC_BATCH_SIZE = 100;
+  const SYNC_REQUEST_TIMEOUT_MS = 30000;
   const SyncProfile = window.ShenkeSyncProfileCore?.create({
     defaultApiBase: DEFAULT_CLOUD_API_BASE,
     defaultTimerUrl: DEFAULT_TIMER_URL,
@@ -54,7 +56,9 @@
   if (!EntityStore) {
     throw new Error("ShenkeEntityStore is required before app.js");
   }
+  const COACH_ENTITIES = ["daily_reviews", "goal_sets", "coach_strategies", "plan_import_batches"];
   const SHARED_ENTITIES = [
+    ...COACH_ENTITIES,
     "plan_templates",
     "routine_templates",
     "daily_plan_items",
@@ -65,9 +69,11 @@
     "body_metrics",
     "weather_logs",
     "media_assets",
-    "feedback_summaries"
+    "feedback_summaries",
+    "status_checkins"
   ];
   const SHENK_WRITE_ENTITIES = [
+    "daily_reviews", "goal_sets", "plan_import_batches",
     "plan_templates",
     "routine_templates",
     "daily_plan_items",
@@ -158,15 +164,17 @@
   };
 
   const APP_ICON_META = {
-    calendar: { label: "日历", asset: "assets/app/calendar.png" },
-    timer: { label: "计时", asset: "assets/app/timer.png" },
-    records: { label: "记录", asset: "assets/app/list.png" },
-    data: { label: "数据", asset: "assets/app/notebook.png" },
-    settings: { label: "设置", asset: "assets/app/setting.png" }
+    today: { label: "今日", icon: "home" },
+    calendar: { label: "日历", icon: "calendar" },
+    timer: { label: "训练", icon: "activity" },
+    plan: { label: "计划", icon: "clipboard" },
+    records: { label: "记录", icon: "list" },
+    data: { label: "数据", icon: "bar-chart-2" },
+    settings: { label: "设置", icon: "settings" }
   };
 
   const SETTINGS_SECTION_META = {
-    cloud: { label: "云端", hint: "同步配置", title: "云数据库", subtitle: "Cloudflare Worker + D1，同一份云端数据，按角色读写" },
+    cloud: { label: "云端", hint: "同步配置", title: "云数据库", subtitle: "手机和网页同步到同一份身刻记录" },
     plan: { label: "计划", hint: "草案导入", title: "计划草案", subtitle: "粘贴 Codex 输出，预览后再写入日历计划" },
     feedback: { label: "反馈", hint: "摘要导出", title: "Codex 反馈", subtitle: "导出训练、状态和计时器摘要" },
     local: { label: "本地", hint: "导入导出", title: "本地数据", subtitle: "导入、导出和种子记录" }
@@ -305,16 +313,20 @@
   let legacyCheckpointTimer = null;
   let legacyCheckpointPending = null;
   let detailReturnDate = "";
+  let detailReturnAction = "";
   let pendingDetailFocus = false;
   let autoPushRetryCount = 0;
   let lastPassiveCloudRefreshAt = 0;
+  let recordMutationTail = Promise.resolve();
 
   const state = {
     ready: false,
     storageMode: "载入中",
     selectedDate: todayISO(),
     visibleMonth: todayISO().slice(0, 7),
-    activeTab: "calendar",
+    activeTab: "today",
+    todayMetric: "weightKg",
+    planSection: "coach",
     detailOpen: false,
     editMode: false,
     message: "",
@@ -348,6 +360,24 @@
     entityStoreAvailable: false,
     legacyCheckpointAt: ""
   };
+
+  const coach = window.ShenkCoach?.({
+    app, state, today: todayISO, escape: escapeHtml, icon: uiIcon, render, request: syncRequest,
+    configured: () => hasShenkSyncConfig() && normalizeSyncApiBase(state.syncConfig.apiBase) === DEFAULT_CLOUD_API_BASE,
+    commit: commitRecordMutation, after: syncAfterLocalSave, effectivePlan: getEffectivePlanForDate, device: getDeviceId,
+    normalize: normalizeSharedEnvelope,
+    upsert(entity, data) {
+      upsertSharedEnvelope(state.records, entity, data, null, { contractVersion: "2.0" });
+      return state.records[entity].find(record => record.id === data.id);
+    },
+    remove: (entity, id, now) => markSharedRecordDeleted(entity, { id }, now, "2.0"),
+    validateRoutine(routine) {
+      const errors = [];
+      validateRoutineTemplateAuthority(routine, 0, errors);
+      validateRoutineTemplateSteps(routine, 0, errors);
+      return !errors.length;
+    }
+  });
 
   document.addEventListener("DOMContentLoaded", init);
 
@@ -473,14 +503,13 @@
     envelope.syncState = "clean";
     envelope.lastSyncedAt = existing?.lastSyncedAt || envelope.updatedAt;
     envelope.conflict = null;
-    state.records.timer_sessions = (state.records.timer_sessions || [])
-      .filter((item) => item.id !== envelope.id)
-      .concat(envelope)
-      .sort(compareSharedEnvelopes);
     const handling = getTimerSessionHandling(envelope);
     const suffix = handling.action === "draftable" ? "，可在记录中补训练" : "";
     const message = `已接收计时器记录 ${session.date}${suffix}`;
-    await saveSnapshot(message);
+    await commitRecordMutation(() => {
+      state.records.timer_sessions = (state.records.timer_sessions || [])
+        .filter((item) => item.id !== envelope.id).concat(envelope).sort(compareSharedEnvelopes);
+    }, message);
     if (state.activeTab !== "timer") render();
     return true;
   }
@@ -539,6 +568,57 @@
     if (message) state.message = message;
     else if (!entityResult.available) state.message = "\u5df2\u4fdd\u5b58\u5230 localStorage";
     return entityResult.available;
+  }
+
+  function commitRecordMutation(mutate, message = null, metadata = {}) {
+    const task = recordMutationTail.then(async () => {
+      const previous = state.records;
+      let candidate, value;
+      state.records = cloneJson(previous);
+      try {
+        value = mutate();
+        if (value?.then) throw new Error("Local mutation must be synchronous");
+        candidate = state.records;
+        const before = new Map(getAllSharedRecordEnvelopes(previous).map(item => [`${item.entity}:${item.id}`, item]));
+        getAllSharedRecordEnvelopes(candidate).forEach(item => {
+          const old = before.get(`${item.entity}:${item.id}`);
+          if (item.syncState === "dirty" && (!old || !hasSameSharedPayload(old, item))) item.localChangeId = makeId();
+        });
+      } finally {
+        state.records = previous;
+        refreshLegacyCachesFromSharedRecords();
+      }
+      // Publish only committed records. Network requests never hold this queue.
+      const stored = await persistEntityStore(candidate, metadata);
+      if (!stored.available) {
+        const result = await SnapshotStorage.save(buildSnapshotFromRecords(candidate));
+        state.storageMode = result.mode;
+      } else {
+        state.storageMode = "IndexedDB v2";
+      }
+      state.records = candidate;
+      refreshLegacyCachesFromSharedRecords();
+      if (message) state.message = message;
+      return value;
+    });
+    recordMutationTail = task.catch(() => {});
+    return task;
+  }
+
+  function runUiAction(action) {
+    return Promise.resolve().then(action).catch(error => {
+      state.message = error.message === "entity_store_changed_in_another_tab"
+        ? "另一窗口已更新记录，请刷新后再保存。"
+        : `操作未完成，输入已保留：${error.message || "本地保存失败"}`;
+      render();
+    });
+  }
+
+  function syncAfterLocalSave(message) {
+    state.message = `${message}（已保存本机）`;
+    render();
+    // A pending/offline upload cannot delay the local command or close its editor late.
+    autoPushDirtyRecords(message).then(() => render()).catch(() => {});
   }
 
   async function initializeEntityStore(snapshot) {
@@ -622,7 +702,7 @@
     const entries = buildOutboxEntries();
     if (!entries.length) return;
     try {
-      await EntityStore.recordFailure(entries.map((entry) => entry.key), message || "sync_failed", state.syncStatus.retryAt);
+      await EntityStore.recordFailure(entries, message || "sync_failed", state.syncStatus.retryAt);
       const outbox = await EntityStore.loadOutbox();
       if (Array.isArray(outbox)) state.outbox = outbox;
     } catch (error) {
@@ -709,9 +789,10 @@
     const id = item.id || data.id || makeId();
     data.id = id;
     return {
+      ...(item.data ? item : {}),
       id,
       entity: item.entity || entity,
-      contractVersion: item.contractVersion || rawData.contractVersion || SHARED_CONTRACT_VERSION,
+      contractVersion: rawData.contractVersion || item.contractVersion || SHARED_CONTRACT_VERSION,
       data,
       revision: Math.max(1, Math.round(toNullableNumber(item.revision) || toNullableNumber(data.revision) || 1)),
       deviceId: item.deviceId || data.deviceId || getDeviceId(),
@@ -720,13 +801,15 @@
       deletedAt: item.deletedAt || data.deletedAt || null,
       syncState: item.syncState || "dirty",
       lastSyncedAt: item.lastSyncedAt || null,
-      conflict: item.conflict || null
+      conflict: item.conflict || null,
+      ...(Number.isInteger(item.baseRevision) ? { baseRevision: item.baseRevision } : {}),
+      ...(item.localChangeId ? { localChangeId: item.localChangeId } : {})
     };
   }
 
   function stripEnvelopeFields(item) {
     const data = { ...item };
-    ["entity", "contractVersion", "revision", "deviceId", "syncState", "lastSyncedAt", "conflict"].forEach((key) => delete data[key]);
+    ["entity", "contractVersion", "revision", "baseRevision", "localChangeId", "deviceId", "syncState", "lastSyncedAt", "conflict"].forEach((key) => delete data[key]);
     return data;
   }
 
@@ -807,7 +890,7 @@
     const lifecycle = normalizeRoutineTemplateLifecycle(data.lifecycle || data.status);
     const timerVisible = lifecycle === "archived"
       ? false
-      : (explicitVisible ?? Boolean(data.needsTimer ?? data.needs_timer ?? steps.length));
+      : explicitVisible;
     const explicitCalendarVisible = parseOptionalBoolean(
       data.calendarVisible
       ?? data.calendar_visible
@@ -824,11 +907,11 @@
       ?? data.countsAsTraining
       ?? data.counts_as_training
     );
-    const calendarVisible = explicitCalendarVisible ?? true;
-    const title = data.title || data.name || data.displayName || data.display_name || TYPE_META[toLegacyTrainingType(trainingType)]?.label || "训练方案";
+    const calendarVisible = explicitCalendarVisible;
+    const title = data.title || data.name || data.displayName || data.display_name || "";
     const scene = normalizeRoutineScene(data.scene, trainingType, title, id);
     const role = String(data.role || "").trim().toLowerCase();
-    const countsTowardTraining = explicitCountsTowardTraining ?? calendarVisible;
+    const countsTowardTraining = explicitCountsTowardTraining;
     const defaultOptions = data.defaultOptions || data.default_options || data.timerOptions || data.timer_options || {};
     return {
       ...data,
@@ -862,7 +945,7 @@
     const next = { ...step };
     if (!next.stepId && step.step_id) next.stepId = step.step_id;
     const durationSeconds = toNullableNumber(step.durationSeconds ?? step.duration_seconds ?? step.seconds ?? step.plannedSeconds ?? step.planned_seconds);
-    if (durationSeconds !== null) next.durationSeconds = Math.max(1, Math.round(durationSeconds));
+    if (durationSeconds !== null) next.durationSeconds = durationSeconds;
     const execution = normalizeRoutineStepExecution(step.execution);
     if (execution) next.execution = execution;
     return next;
@@ -878,13 +961,9 @@
     delete normalized.prepare_seconds;
     delete normalized.side_seconds;
     delete normalized.switch_seconds;
-    if (prepareSeconds !== null) normalized.prepareSeconds = Math.max(0, Math.round(prepareSeconds));
-    if (sideSeconds !== null) normalized.sideSeconds = Math.max(1, Math.round(sideSeconds));
-    if (switchSeconds !== null) normalized.switchSeconds = Math.max(0, Math.round(switchSeconds));
-    if (Array.isArray(execution.sides)) {
-      const sides = execution.sides.map((item) => String(item || "").trim()).filter(Boolean);
-      if (sides.length) normalized.sides = sides;
-    }
+    if (prepareSeconds !== null) normalized.prepareSeconds = prepareSeconds;
+    if (sideSeconds !== null) normalized.sideSeconds = sideSeconds;
+    if (switchSeconds !== null) normalized.switchSeconds = switchSeconds;
     return normalized;
   }
 
@@ -1082,10 +1161,8 @@
       trainingType: normalizeTimerTrainingType(data.trainingType || data.training_type || data.type),
       startedAt: data.startedAt || data.started_at || new Date().toISOString(),
       endedAt: data.endedAt || data.ended_at || null,
-      actualSeconds: toNullableNumber(data.actualSeconds ?? data.actual_seconds),
+      actualSeconds: toNullableNumber(data.actualSeconds ?? data.actual_seconds ?? data.activeSeconds),
       completion: data.completion || "completed",
-      calendarVisible: parseOptionalBoolean(data.calendarVisible ?? data.calendar_visible ?? data.includeInCalendar ?? data.include_in_calendar),
-      countsTowardTraining: parseOptionalBoolean(data.countsTowardTraining ?? data.counts_toward_training ?? data.trainingLogEligible ?? data.training_log_eligible ?? data.countsAsTraining ?? data.counts_as_training),
       stepResults: Array.isArray(data.stepResults) ? data.stepResults : Array.isArray(data.step_results) ? data.step_results : [],
       notes: data.notes || "",
       source: data.source || "home_training_timer",
@@ -1130,18 +1207,12 @@
       type,
       status: toSharedCompletionStatus(data.status, type),
       source: data.source || "manual",
-      durationSec: toNullableNumber(data.durationSec ?? data.duration_sec),
-      distanceKm: toNullableNumber(data.distanceKm ?? data.distance_km),
-      avgPaceSecPerKm: toNullableNumber(data.avgPaceSecPerKm ?? data.avg_pace_sec_per_km),
-      bestPaceSecPerKm: toNullableNumber(data.bestPaceSecPerKm ?? data.best_pace_sec_per_km),
-      avgHeartRate: toNullableNumber(data.avgHeartRate ?? data.avg_heart_rate),
-      maxHeartRate: toNullableNumber(data.maxHeartRate ?? data.max_heart_rate),
-      steps: toNullableNumber(data.steps),
-      cadence: toNullableNumber(data.cadence),
-      strideCm: toNullableNumber(data.strideCm ?? data.stride_cm),
-      trainingEffect: toNullableNumber(data.trainingEffect ?? data.training_effect),
-      trainingLoad: toNullableNumber(data.trainingLoad ?? data.training_load),
-      recoveryHours: toNullableNumber(data.recoveryHours ?? data.recovery_hours),
+      ...optionalNumbers(data, {
+        durationSec: ["duration_sec"], distanceKm: ["distance_km"], avgPaceSecPerKm: ["avg_pace_sec_per_km"],
+        bestPaceSecPerKm: ["best_pace_sec_per_km"], avgHeartRate: ["avg_heart_rate"], averageHeartRate: [],
+        maxHeartRate: ["max_heart_rate"], steps: [], cadence: [], strideCm: ["stride_cm"],
+        trainingEffect: ["training_effect"], trainingLoad: ["training_load"], recoveryHours: ["recovery_hours"]
+      }),
       laps: Array.isArray(data.laps) ? data.laps : [],
       notes: data.notes || "",
       rawJson: data.rawJson || data.raw_json || {},
@@ -1157,27 +1228,34 @@
       ...data,
       id: data.id || `metric_${data.date}`,
       date: data.date,
-      weightKg: toNullableNumber(data.weightKg ?? data.weight_kg),
-      waistCm: toNullableNumber(data.waistCm ?? data.waist_cm),
-      bodyFatPct: toNullableNumber(data.bodyFatPct ?? data.body_fat_pct),
-      muscleKg: toNullableNumber(data.muscleKg ?? data.muscle_kg),
-      sleepQuality: SLEEP_META[data.sleepQuality || data.sleep_quality] ? data.sleepQuality || data.sleep_quality : "normal",
-      energy: clamp(toNullableNumber(data.energy) || 3, 1, 5),
-      fatigue: normalizeSharedFatigue(data.fatigue),
-      pain: {
-        calf: clampPain(pain.calf ?? pain.calfRightOuter),
-        back: clampPain(pain.back ?? pain.backLeftLower),
-        wrist: clampPain(pain.wrist),
-        outerThigh: clampPain(pain.outerThigh ?? pain.hipRightOuter),
-        calfRightOuter: clampPain(pain.calfRightOuter ?? pain.calf),
-        backLeftLower: clampPain(pain.backLeftLower ?? pain.back),
-        hipRightOuter: clampPain(pain.hipRightOuter ?? pain.outerThigh)
-      },
+      ...optionalNumbers(data, { weightKg: ["weight_kg"], waistCm: ["waist_cm"], bodyFatPct: ["body_fat_pct"], muscleKg: ["muscle_kg"], energy: [] }),
+      ...(data.sleepQuality !== undefined || data.sleep_quality !== undefined ? { sleepQuality: data.sleepQuality ?? data.sleep_quality } : {}),
+      ...(data.fatigue != null ? { fatigue: FATIGUE_META[data.fatigue] ? legacyFatigueToShared(data.fatigue) : data.fatigue } : {}),
+      ...(data.pain || data.pain_json ? { pain: { ...pain } } : {}),
       notes: data.notes || "",
       rawJson: data.rawJson || data.raw_json || {},
       createdAt: data.createdAt || data.created_at || new Date().toISOString(),
       updatedAt: data.updatedAt || data.updated_at || new Date().toISOString()
     };
+  }
+
+  function optionalNumbers(data, aliases) {
+    const result = {};
+    Object.entries(aliases).forEach(([field, names]) => {
+      const key = [field, ...names].find(name => data[name] !== undefined);
+      if (key !== undefined) result[field] = toNullableNumber(data[key]);
+    });
+    return result;
+  }
+
+  function nullablePain(value) {
+    return toNullableNumber(value) === null ? null : clampPain(value);
+  }
+
+  function legacyPain(data) {
+    const pain = data?.pain || {};
+    return { calf: nullablePain(pain.calf ?? pain.calfRightOuter), back: nullablePain(pain.back ?? pain.backLeftLower),
+      wrist: nullablePain(pain.wrist), outerThigh: nullablePain(pain.outerThigh ?? pain.hipRightOuter) };
   }
 
   function upsertSharedEnvelope(records, entity, data, existingOverride = null, options = {}) {
@@ -1217,18 +1295,21 @@
     normalized.id = id;
     const dataChanged = !existing || JSON.stringify(existing.data || {}) !== JSON.stringify(normalized);
     return {
+      ...(existing || {}),
       id,
       entity,
-      contractVersion: options.contractVersion || existing?.contractVersion || data.contractVersion || SHARED_CONTRACT_VERSION,
+      contractVersion: options.contractVersion || data.contractVersion || existing?.contractVersion || SHARED_CONTRACT_VERSION,
       data: normalized,
       revision: existing?.revision || Math.max(1, Math.round(toNullableNumber(data.revision) || 1)),
+      baseRevision: existing ? existing.baseRevision ?? existing.revision : 0,
       deviceId: existing?.deviceId || data.deviceId || getDeviceId(),
       createdAt: existing?.createdAt || normalized.createdAt || now,
       updatedAt: normalized.updatedAt || now,
       deletedAt: normalized.deletedAt || null,
       syncState: dataChanged ? "dirty" : existing?.syncState || "dirty",
       lastSyncedAt: existing?.lastSyncedAt || null,
-      conflict: dataChanged ? null : existing?.conflict || null
+      conflict: dataChanged ? null : existing?.conflict || null,
+      ...(existing?.localChangeId ? { localChangeId: existing.localChangeId } : {})
     };
   }
 
@@ -1280,6 +1361,7 @@
     if (!isIsoDate(data.date)) return null;
     const type = toLegacyTrainingType(data.type);
     return {
+      ...data,
       id: data.rawJson?.legacyWorkoutId || `workout_${data.id}`,
       trainingLogId: data.id,
       dailyPlanItemId: data.dailyPlanItemId || null,
@@ -1294,7 +1376,7 @@
       distanceKm: toNullableNumber(data.distanceKm),
       avgPaceSecPerKm: toNullableNumber(data.avgPaceSecPerKm),
       bestPaceSecPerKm: toNullableNumber(data.bestPaceSecPerKm),
-      avgHeartRate: toNullableNumber(data.avgHeartRate),
+      avgHeartRate: toNullableNumber(data.averageHeartRate ?? data.avgHeartRate),
       maxHeartRate: toNullableNumber(data.maxHeartRate),
       steps: toNullableNumber(data.steps),
       cadence: toNullableNumber(data.cadence),
@@ -1302,8 +1384,8 @@
       trainingEffect: toNullableNumber(data.trainingEffect),
       trainingLoad: toNullableNumber(data.trainingLoad),
       recoveryHours: toNullableNumber(data.recoveryHours),
-      fatigue: "normal",
-      pain: { calf: 0, back: 0, wrist: 0, outerThigh: 0 },
+      fatigue: data.fatigue == null ? null : normalizeLegacyFatigue(data.fatigue),
+      pain: legacyPain(data),
       notes: data.notes || "",
       rawJson: data.rawJson || {},
       createdAt: data.createdAt || envelope.createdAt,
@@ -1331,18 +1413,10 @@
       waistCm: toNullableNumber(metric.waistCm),
       bodyFatPct: toNullableNumber(metric.bodyFatPct),
       muscleKg: toNullableNumber(metric.muscleKg),
-      sleepQuality: metric.sleepQuality || "normal",
-      energy: clamp(toNullableNumber(metric.energy) || 3, 1, 5),
-      fatigue: legacyFatigueToShared(metric.fatigue),
-      pain: {
-        calf: clampPain(pain.calf),
-        back: clampPain(pain.back),
-        wrist: clampPain(pain.wrist),
-        outerThigh: clampPain(pain.outerThigh),
-        calfRightOuter: clampPain(pain.calf),
-        backLeftLower: clampPain(pain.back),
-        hipRightOuter: clampPain(pain.outerThigh)
-      },
+      ...(metric.sleepQuality != null ? { sleepQuality: metric.sleepQuality } : {}),
+      ...(metric.energy != null ? { energy: metric.energy } : {}),
+      ...(metric.fatigue != null ? { fatigue: legacyFatigueToShared(metric.fatigue) } : {}),
+      ...(Object.values(pain).some(value => value != null) ? { pain: Object.fromEntries(Object.entries(pain).filter(([, value]) => value != null)) } : {}),
       notes: metric.notes || "",
       rawJson,
       createdAt: metric.createdAt || new Date().toISOString(),
@@ -1356,6 +1430,7 @@
     if (!isIsoDate(data.date)) return null;
     const pain = data.pain || {};
     return {
+      ...data,
       id: data.rawJson?.legacyMetricId || `metric_legacy_${data.date}`,
       bodyMetricId: data.id,
       date: data.date,
@@ -1363,15 +1438,10 @@
       waistCm: toNullableNumber(data.waistCm),
       bodyFatPct: toNullableNumber(data.bodyFatPct),
       muscleKg: toNullableNumber(data.muscleKg),
-      sleepQuality: data.sleepQuality || "normal",
-      energy: clamp(toNullableNumber(data.energy) || 3, 1, 5),
-      fatigue: sharedFatigueToLegacy(data.fatigue),
-      pain: {
-        calf: clampPain(pain.calf ?? pain.calfRightOuter),
-        back: clampPain(pain.back ?? pain.backLeftLower),
-        wrist: clampPain(pain.wrist),
-        outerThigh: clampPain(pain.outerThigh ?? pain.hipRightOuter)
-      },
+      sleepQuality: SLEEP_META[data.sleepQuality] ? data.sleepQuality : null,
+      energy: toNullableNumber(data.energy),
+      fatigue: data.fatigue == null ? null : sharedFatigueToLegacy(data.fatigue),
+      pain: legacyPain(data),
       notes: data.notes || "",
       createdAt: data.createdAt || envelope.createdAt,
       updatedAt: data.updatedAt || envelope.updatedAt
@@ -1400,24 +1470,13 @@
     SHARED_ENTITIES.forEach((entity) => {
       const map = new Map(next[entity].map((item) => [item.id, item]));
       add[entity].forEach((item) => {
+        if (options.source === "cloud") item.baseRevision = item.revision;
         const existing = map.get(item.id);
         if (!existing) {
           map.set(item.id, item);
           return;
         }
-        // A remote tombstone is authoritative. Keeping a dirty local copy here
-        // would make deleted plans and routines reappear after the next pull.
-        const incomingDeletedAt = item.deletedAt || item.data?.deletedAt || null;
-        if (options.source === "cloud" && incomingDeletedAt) {
-          map.set(item.id, {
-            ...item,
-            deletedAt: incomingDeletedAt,
-            data: { ...(item.data || {}), deletedAt: incomingDeletedAt },
-            syncState: "clean",
-            conflict: null
-          });
-          return;
-        }
+        if (options.source === "cloud" && item.revision < existing.revision) return;
         if (options.source === "cloud" && shouldPreserveLocalRecord(existing, item)) {
           map.set(item.id, buildPullConflict(existing, item));
           return;
@@ -1426,6 +1485,7 @@
           map.set(item.id, updatePullConflict(existing, item));
           return;
         }
+        if (options.source === "cloud" && existing.syncState === "dirty" && item.revision <= (existing.baseRevision ?? existing.revision) && !hasSameSharedPayload(existing, item)) return;
         if (compareIncomingRecord(existing, item) <= 0) {
           map.set(item.id, item);
         }
@@ -1448,18 +1508,19 @@
   }
 
   function shouldPreserveLocalRecord(localRecord, cloudRecord) {
-    if (cloudRecord.deletedAt) return false;
     if (localRecord.syncState !== "dirty") return false;
     if (hasSameSharedPayload(localRecord, cloudRecord)) return false;
-    return compareIncomingRecord(localRecord, cloudRecord) <= 0;
+    return cloudRecord.revision > (localRecord.baseRevision ?? localRecord.revision);
   }
 
   function buildPullConflict(localRecord, cloudRecord) {
     return {
       ...localRecord,
+      deletedAt: localRecord.deletedAt || cloudRecord.deletedAt || null,
       syncState: "conflict",
       conflict: {
         reason: "cloud_changed_while_local_dirty",
+        localRecord: cloneJson(localRecord),
         serverRecord: cloneJson(cloudRecord),
         happenedAt: new Date().toISOString()
       }
@@ -1471,10 +1532,13 @@
     const serverRecord = !previousServerRecord || compareIncomingRecord(previousServerRecord, cloudRecord) <= 0
       ? cloneJson(cloudRecord)
       : previousServerRecord;
+    const candidate = localRecord.conflict?.localRecord || { ...cloneJson(localRecord), conflict: null };
     return {
       ...localRecord,
+      deletedAt: candidate.deletedAt || serverRecord.deletedAt || null,
       conflict: {
         ...(localRecord.conflict || {}),
+        localRecord: candidate,
         serverRecord,
         happenedAt: new Date().toISOString()
       }
@@ -1515,6 +1579,7 @@
     const type = toLegacyTrainingType(item.type);
     const status = toLegacyCompletionStatus(item.status, type);
     return {
+      ...item,
       id: item.id || makeId(),
       trainingLogId: item.trainingLogId || null,
       dailyPlanItemId: item.dailyPlanItemId || null,
@@ -1537,13 +1602,8 @@
       trainingEffect: toNullableNumber(item.trainingEffect),
       trainingLoad: toNullableNumber(item.trainingLoad),
       recoveryHours: toNullableNumber(item.recoveryHours),
-      fatigue: FATIGUE_META[item.fatigue] ? item.fatigue : "normal",
-      pain: {
-        calf: clampPain(item.pain && item.pain.calf),
-        back: clampPain(item.pain && item.pain.back),
-        wrist: clampPain(item.pain && item.pain.wrist),
-        outerThigh: clampPain(item.pain && item.pain.outerThigh)
-      },
+      fatigue: item.fatigue == null ? null : normalizeLegacyFatigue(item.fatigue),
+      pain: legacyPain(item),
       notes: item.notes || "",
       rawJson: item.rawJson || {},
       createdAt: item.createdAt || new Date().toISOString(),
@@ -1556,6 +1616,7 @@
     return metrics.map((item) => {
       if (!item || !isIsoDate(item.date)) return null;
       return {
+        ...item,
         id: item.id || makeId(),
         date: item.date,
         weightKg: toNullableNumber(item.weightKg),
@@ -1563,15 +1624,10 @@
         bodyFatPct: toNullableNumber(item.bodyFatPct),
         muscleKg: toNullableNumber(item.muscleKg),
         bodyMetricId: item.bodyMetricId || null,
-        sleepQuality: SLEEP_META[item.sleepQuality] ? item.sleepQuality : "normal",
-        energy: clamp(toNullableNumber(item.energy) || 3, 1, 5),
-        fatigue: normalizeLegacyFatigue(item.fatigue),
-        pain: {
-          calf: clampPain(item.pain && item.pain.calf),
-          back: clampPain(item.pain && item.pain.back),
-          wrist: clampPain(item.pain && item.pain.wrist),
-          outerThigh: clampPain(item.pain && item.pain.outerThigh)
-        },
+        sleepQuality: SLEEP_META[item.sleepQuality] ? item.sleepQuality : null,
+        energy: toNullableNumber(item.energy),
+        fatigue: item.fatigue == null ? null : normalizeLegacyFatigue(item.fatigue),
+        pain: legacyPain(item),
         notes: item.notes || "",
         createdAt: item.createdAt || new Date().toISOString(),
         updatedAt: item.updatedAt || new Date().toISOString()
@@ -1580,6 +1636,7 @@
   }
 
   function render() {
+    const liveForms = captureLiveForms();
     if (!state.ready) {
       app.innerHTML = `
         <main class="boot-screen">
@@ -1594,7 +1651,7 @@
     app.innerHTML = `
       <div class="workspace">
         ${renderSideNav()}
-        <main class="workspace-main" ${state.detailOpen ? "aria-hidden=\"true\"" : ""}>
+        <main class="workspace-main" id="main-content" tabindex="-1" ${state.detailOpen ? "aria-hidden=\"true\" inert" : ""}>
           ${renderActiveTab()}
         </main>
         ${state.message ? `<div class="toast-message" role="status">${escapeHtml(state.message)}</div>` : ""}
@@ -1603,7 +1660,57 @@
     `;
     bindEvents();
     manageDateDrawerFocus();
+    restoreLiveForms(liveForms);
     scheduleMessageDismiss();
+  }
+
+  function captureLiveForms() {
+    return Array.from(app.querySelectorAll("form[id]")).map(form => ({
+      id: form.id,
+      date: form.querySelector('[name="date"]')?.value || "",
+      fields: Array.from(form.querySelectorAll("input[name], select[name], textarea[name]"))
+        .filter(field => field.type !== "file").map(field => ({
+          name: field.name, value: field.value, checked: field.checked,
+          focused: document.activeElement === field,
+          start: field.selectionStart, end: field.selectionEnd
+        }))
+    }));
+  }
+
+  function restoreLiveForms(forms) {
+    forms.forEach(saved => {
+      const form = document.getElementById(saved.id);
+      if (!form || (form.querySelector('[name="date"]')?.value || "") !== saved.date) return;
+      const fields = Array.from(form.querySelectorAll("input[name], select[name], textarea[name]"));
+      saved.fields.forEach(old => {
+        const field = fields.find(item => item.name === old.name);
+        if (!field) return;
+        field.value = old.value;
+        if (typeof old.checked === "boolean") field.checked = old.checked;
+        if (field.matches("[data-range-input]")) updateRangeOutput(field, false);
+        if (old.focused) {
+          field.focus();
+          if (typeof old.start === "number") field.setSelectionRange?.(old.start, old.end);
+        }
+      });
+      if (saved.id === "training-form") {
+        const type = fields.find(field => field.name === "type");
+        const status = fields.find(field => field.name === "status");
+        const oldStatus = saved.fields.find(field => field.name === "status");
+        if (type && status && oldStatus) {
+          updateStatusOptions(status, type.value, oldStatus.value, type.value);
+          status.dataset.statusType = type.value;
+        }
+      }
+      form.querySelectorAll("[data-pain-option]").forEach(button => {
+        const input = fields.find(field => field.name === button.dataset.painOption);
+        if (input) {
+          button.classList.toggle("active", input.value === button.dataset.value);
+          button.setAttribute("aria-pressed", String(input.value === button.dataset.value));
+        }
+      });
+      form.querySelectorAll("[data-range-input]").forEach(input => updateRangeOutput(input, false));
+    });
   }
 
   function scheduleMessageDismiss() {
@@ -1622,9 +1729,11 @@
   }
 
   function renderSideNav() {
-    const tabs = ["calendar", "timer", "records", "data"];
+    const tabs = ["today", "calendar", "timer", "plan", "data"];
     return `
-      <aside class="side-nav" aria-label="主导航" ${state.detailOpen ? "aria-hidden=\"true\"" : ""}>
+      <aside class="side-nav" aria-label="主导航" ${state.detailOpen ? "aria-hidden=\"true\" inert" : ""}>
+        <a class="skip-link" href="#main-content">跳转到内容</a>
+        <button type="button" class="nav-brand" data-tab="today" aria-label="身刻，返回今日">身刻</button>
         <nav class="side-tabs">
           ${tabs.map((id) => renderSideTab(id)).join("")}
         </nav>
@@ -1638,14 +1747,16 @@
   function renderSideTab(id, extraClass = "") {
     const item = APP_ICON_META[id];
     return `
-      <button type="button" class="side-tab ${extraClass} ${state.activeTab === id ? "active" : ""}" data-tab="${id}" title="${item.label}">
-        <img class="side-tab-icon-img" src="${escapeHtml(item.asset)}" alt="" aria-hidden="true">
+      <button type="button" class="side-tab ${extraClass} ${state.activeTab === id ? "active" : ""}" ${state.activeTab === id ? 'aria-current="page"' : ""} data-tab="${id}" title="${item.label}">
+        ${uiIcon(item.icon)}
         <span>${escapeHtml(item.label)}</span>
       </button>
     `;
   }
 
   function renderActiveTab() {
+    if (state.activeTab === "today") return renderTodayPage();
+    if (state.activeTab === "plan") return renderPlanWorkspace();
     if (state.activeTab === "timer") {
       return renderTimerPage();
     }
@@ -1676,9 +1787,130 @@
         <div class="page-title-group">
           <h1>${escapeHtml(title)}</h1>
         </div>
-        <img class="page-brand-logo" src="${BRAND_META.logoDark}" alt="${BRAND_META.name}，${BRAND_META.slogan}">
+        <button type="button" class="page-status" data-tab="settings">${uiIcon("refresh-cw")}<span>${escapeHtml(getSyncLabel())}</span></button>
       </div>
     `;
+  }
+
+  // Icons are vendored Feather 4.29.2 assets; no runtime CDN or icon framework.
+  function uiIcon(name) {
+    return `<img class="ui-icon" src="assets/icons/feather/${name}.svg" alt="" aria-hidden="true" width="24" height="24">`;
+  }
+
+  function getSyncLabel() {
+    if (state.syncStatus.busy) return "正在同步";
+    if (getConflictRecords().length) return "有同步冲突";
+    if (state.syncStatus.lastError) return "同步需处理";
+    if (state.outbox.length) return `${state.outbox.length} 项待同步`;
+    return hasShenkSyncConfig() ? "同步设置" : "本地记录";
+  }
+
+  function renderPlanWorkspace() {
+    const section = state.planSection;
+    return `<section class="content-page plan-page">${renderPageHead("计划与复盘")}
+      <nav class="workspace-segments" aria-label="计划与复盘">
+        <button type="button" data-plan-section="coach" aria-pressed="${section === "coach"}">身刻教练</button>
+        <button type="button" data-plan-section="plan" aria-pressed="${section === "plan"}">计划收件箱</button>
+        <button type="button" data-plan-section="feedback" aria-pressed="${section === "feedback"}">复盘资料</button>
+      </nav>
+      ${section === "coach" ? coach.workspace() : panel(section === "plan" ? "计划草案" : "复盘资料", section === "plan" ? "粘贴计划，校验并预览后确认。" : "汇总近期事实，复制给你的规划助手。", renderSettingsSection(section))}
+    </section>`;
+  }
+
+  function renderTodayPage() {
+    const date = todayISO();
+    const dateLabel = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(parseIsoDate(date));
+    const actual = getWorkoutByDate(date);
+    const formal = getEffectivePlanForDate(date);
+    const guidance = formal?.data || getRecommendation(date);
+    const type = actual?.type || (formal ? toLegacyTrainingType(guidance.trainingType || guidance.type) : guidance.type);
+    const title = actual ? TYPE_META[actual.type]?.label || "今日记录" : (guidance.title || TYPE_META[type]?.label || "今日安排");
+    const source = actual ? "实际记录" : formal ? "正式计划" : guidance.coach ? "教练建议" : "本地建议";
+    const minutes = actual ? (actual.durationSec == null ? null : actual.durationSec / 60) : (formal ? guidance.estimatedMinutes : guidance.minutes);
+    const note = actual ? "今天的训练情况已确认。" : formal ? (guidance.notes || "按自己的节奏，查看今天的安排。")
+      : guidance.coach ? guidance.reasons[0] : "来自本地规则，尚未确认今日情况。";
+    return `<section class="today-page" aria-labelledby="today-title">
+      <div class="today-main">
+        <header class="today-heading"><h1 id="today-title">今天，状态如何？</h1><p>${escapeHtml(dateLabel)} · 按自己的节奏来</p></header>
+        <div class="today-content-grid">
+          <section class="today-trend" aria-labelledby="today-trend-title">${renderTodayTrend()}</section>
+          <section class="today-guidance" aria-label="今日有效指导">
+            <span class="guidance-source">${source}</span><h2>${escapeHtml(title)}</h2>
+            ${minutes != null ? `<p class="guidance-duration">${actual ? "实际" : "约"} ${formatNumber(minutes, 0)} 分钟</p>` : ""}
+            <p class="guidance-note">${escapeHtml(note)}</p>
+            <img class="today-walker" src="assets/illustrations/today-walk.png" alt="" aria-hidden="true" width="1024" height="1536">
+            <button type="button" class="primary today-record" data-today-edit="training">${actual ? "查看今日记录" : "记录今日情况"}${uiIcon("arrow-right")}</button>
+          </section>
+          <section class="today-shortcuts" aria-labelledby="quick-title"><h2 id="quick-title">常用记录</h2>
+            <div class="quick-grid">
+              <button type="button" class="quick-action" data-date="${date}"><span class="quick-icon">${uiIcon("sunrise")}</span><span><strong>晨起状态</strong><small>查看身体感受</small></span></button>
+              <button type="button" class="quick-action" data-today-edit="status"><span class="quick-icon">${uiIcon("sliders")}</span><span><strong>身体测量</strong><small>体重、体脂与围度</small></span></button>
+              <button type="button" class="quick-action" data-tab="calendar"><span class="quick-icon">${uiIcon("calendar")}</span><span><strong>训练日历</strong><small>回看实际记录</small></span></button>
+              <button type="button" class="quick-action" data-tab="timer"><span class="quick-icon">${uiIcon("layers")}</span><span><strong>训练方案</strong><small>查看可用方案</small></span></button>
+            </div>
+          </section>
+          <section class="today-review" aria-labelledby="review-title"><h2 id="review-title">每日简评</h2>
+            ${coach?.summary(date) || ""}
+          </section>
+        </div>
+      </div>
+      ${renderTodayJournal(date, dateLabel, actual)}
+    </section>`;
+  }
+
+  function renderTodayTrend() {
+    const metrics = { weightKg: ["体重", "kg"], bodyFatPct: ["体脂", "%"], waistCm: ["腰围", "cm"], muscleKg: ["肌肉", "kg"] };
+    const key = metrics[state.todayMetric] ? state.todayMetric : "weightKg";
+    const [label, unit] = metrics[key];
+    const date = todayISO();
+    const start = dateToISO(addCalendarDays(parseIsoDate(date), -6));
+    // One measurement per day, using the same morning-first resolver as the editor.
+    const records = [...new Set(state.bodyMetrics.map(item => item.date))].filter(day => day >= start && day <= date)
+      .sort().map(getMetricByDate).filter(item => Number.isFinite(item?.[key]));
+    const latest = records.at(-1);
+    let chart = `<div class="today-trend-empty"><p>最近 7 天还没有${label}记录</p><button type="button" class="subtle" data-today-edit="status">记录身体测量${uiIcon("arrow-right")}</button></div>`;
+    if (latest) {
+      const values = records.map(item => item[key]);
+      const low = Math.min(...values), high = Math.max(...values), range = Math.max(high - low, 0.2);
+      const points = records.map(item => ({ x: 12 + (parseIsoDate(item.date) - parseIsoDate(start)) / 86400000 / 6 * 352, y: 22 + (high - item[key]) / range * 116, item }));
+      const coords = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+      chart = `<svg class="today-chart" viewBox="0 0 420 190" role="img" aria-label="${label}，最近7天${records.length}次记录，最新${latest[key]}${unit}">
+        <defs><linearGradient id="today-chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#dce6ce" stop-opacity=".7"/><stop offset="100%" stop-color="#fffdf9" stop-opacity="0"/></linearGradient></defs>
+        ${points.length > 1 ? `<polygon class="today-chart-area" points="${points[0].x},157 ${coords} ${points.at(-1).x},157"/><polyline class="today-chart-line" points="${coords}"/>` : ""}
+        ${points.map(p => `<circle class="today-chart-dot" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5"><title>${escapeHtml(p.item.date)}：${p.item[key]} ${unit}</title></circle>`).join("")}
+        ${[high, high - range / 2, high - range].map((tick, i) => `<text class="today-chart-axis" x="386" y="${27 + i * 58}">${formatNumber(tick, 1)}</text>`).join("")}
+        <text class="today-chart-axis" x="0" y="182">${formatShortDate(start)}</text><text class="today-chart-axis" x="364" y="182" text-anchor="end">${formatShortDate(date)}</text>
+      </svg>${points.length === 1 ? `<p class="chart-caption">目前 1 次记录；再次记录后显示连线。</p>` : ""}`;
+    }
+    return `<div class="today-section-heading"><h2 id="today-trend-title">身体趋势</h2><span>近 7 天</span></div>
+      <div class="today-trend-toolbar"><div class="metric-tabs" role="group" aria-label="身体趋势指标">${Object.entries(metrics).map(([id, item]) => `<button type="button" data-today-metric="${id}" aria-pressed="${id === key}">${item[0]}</button>`).join("")}</div>
+      <p class="today-latest">${latest ? `${formatNumber(latest[key], 1)} <small>${unit}</small>` : `<span>未记录</span>`}</p></div>${chart}
+      ${latest && latest.date !== date ? `<p class="chart-caption">最近记录：${escapeHtml(latest.date)}</p>` : ""}`;
+  }
+
+  function renderTodayJournal(date, dateLabel, actual) {
+    const morning = getMorningCheckinForDate(date);
+    const metric = getMetricByDate(date);
+    const missing = "未记录";
+    const scale = value => value == null ? missing : `${value} / 5`;
+    const labels = { neck_shoulder: "颈肩", wrist: "手腕", lower_back: "腰背", hip_glute: "髋臀", thigh_knee: "大腿/膝", calf_ankle: "小腿/踝", other: "其他" };
+    const legacyLabels = { calf: "小腿", back: "腰背", wrist: "手腕", outerThigh: "大腿外侧" };
+    const legacyPain = Object.entries(metric?.pain || {}).filter(([, value]) => value != null);
+    const pain = morning ? (Array.isArray(morning.pain) ? morning.pain.length ? morning.pain.map(item => `${labels[item.region] || "其他"} ${item.severity}/5`).join("、") : "无不适" : missing)
+      : legacyPain.length ? legacyPain.map(([key, value]) => `${legacyLabels[key] || key} ${PAIN_LEVELS.find(item => item.value === value)?.label || value}`).join("、") : missing;
+    const sleep = morning ? morning.sleepDurationMinutes != null ? `${formatNumber(morning.sleepDurationMinutes / 60, 1)} 小时` : morning.sleepQuality != null ? `感受 ${scale(morning.sleepQuality)}` : missing : SLEEP_META[metric?.sleepQuality] || missing;
+    const measured = [ ["weightKg", "kg"], ["bodyFatPct", "%"], ["waistCm", "cm"], ["muscleKg", "kg"] ].filter(([key]) => metric?.[key] != null).map(([key, unit]) => `${formatNumber(metric[key], 1)} ${unit}`).join(" · ");
+    const rows = [
+      ["moon", "睡眠", sleep], ["zap", "精力", scale(morning ? morning.energy : metric?.energy)],
+      ["battery", "疲劳", morning ? scale(morning.fatigue) : FATIGUE_META[metric?.fatigue] || missing],
+      ["activity", "不适", pain], ["sliders", "身体测量", measured || missing], ["check-circle", "今日情况", actual ? getStatusLabel(actual.status, actual.type) : "尚未确认"]
+    ];
+    return `<aside class="today-journal" aria-labelledby="journal-title"><h2 id="journal-title">今日身体记录</h2><p class="journal-date">${escapeHtml(dateLabel)}</p>
+      <ol class="journal-list">${rows.map(([icon, label, value]) => `<li><span class="journal-icon">${uiIcon(icon)}</span><div><span class="journal-label">${label}</span><strong class="${value === missing ? "is-missing" : ""}">${escapeHtml(value)}</strong></div></li>`).join("")}</ol>
+      ${morning ? `<p class="journal-note">手机晨起状态只读 · 测量可在网页编辑</p>` : ""}
+      <button type="button" class="subtle journal-action" data-today-edit="status">${uiIcon("edit-2")}${morning ? "补充身体测量" : "补充身体状态"}</button>
+      <button type="button" class="journal-sync" data-tab="settings">${uiIcon("refresh-cw")}${escapeHtml(getSyncLabel())}</button>
+    </aside>`;
   }
 
   function panel(title, subtitle, body, action = "", className = "") {
@@ -1704,7 +1936,7 @@
         ${renderPageHead("设置")}
         <div class="settings-shell">
           <nav class="settings-section-tabs" aria-label="设置分类">
-            ${Object.entries(SETTINGS_SECTION_META).map(([id, item]) => `
+            ${Object.entries(SETTINGS_SECTION_META).filter(([id]) => !["plan", "feedback"].includes(id)).map(([id, item]) => `
               <button type="button" class="settings-section-tab ${section === id ? "active" : ""}" data-settings-section="${id}">
                 <strong>${escapeHtml(item.label)}</strong>
                 <span>${escapeHtml(item.hint)}</span>
@@ -1875,7 +2107,7 @@
             <span class="suggestion-label">${label} · ${escapeHtml(recommendation.sourceLabel || "本地规则")} · ${escapeHtml(recommendation.label)}</span>
             <h2>${renderTypeIcon(recommendation.type, "title-icon-img")}${escapeHtml(recommendation.title)}</h2>
           </div>
-          <div class="suggestion-time">${recommendation.minutes}<span class="sr-only">分钟</span></div>
+          ${recommendation.minutes == null ? "" : `<div class="suggestion-time">${escapeHtml(recommendation.minutes)}<span class="sr-only">分钟</span></div>`}
         </div>
         <ul class="reason-list">
           ${recommendation.reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}
@@ -2090,9 +2322,9 @@
     const type = TYPE_META[draftValue(trainingDraft, "type", record ? record.type : recommendedType)] ? draftValue(trainingDraft, "type", record ? record.type : recommendedType) : recommendedType;
     const status = getStatusForType(type, draftValue(trainingDraft, "status", record ? record.status : "completed"));
     const trainingDate = draftValue(trainingDraft, "date", state.selectedDate);
-    const durationMin = draftValue(trainingDraft, "durationMin", record && record.durationSec ? Math.round(record.durationSec / 60) : plannedDurationMin);
-    const distanceKm = draftValue(trainingDraft, "distanceKm", record && record.distanceKm ? record.distanceKm : "");
-    const avgHeartRate = draftValue(trainingDraft, "avgHeartRate", record && record.avgHeartRate ? record.avgHeartRate : "");
+    const durationMin = draftValue(trainingDraft, "durationMin", record ? (record.durationSec == null ? "" : Math.round(record.durationSec / 60)) : plannedDurationMin);
+    const distanceKm = draftValue(trainingDraft, "distanceKm", record?.distanceKm != null ? record.distanceKm : "");
+    const avgHeartRate = draftValue(trainingDraft, "avgHeartRate", record?.avgHeartRate != null ? record.avgHeartRate : "");
     const trainingNotes = draftValue(trainingDraft, "trainingNotes", record ? record.notes : "");
     const trainingLogId = draftValue(trainingDraft, "trainingLogId", record ? record.trainingLogId : "");
     const dailyPlanItemId = draftValue(trainingDraft, "dailyPlanItemId", record ? record.dailyPlanItemId : effectivePlanData?.dailyPlanItemId || effectivePlanData?.id || "");
@@ -2100,15 +2332,16 @@
     const timerSessionIds = draftValue(trainingDraft, "timerSessionIds", record ? record.timerSessionIds : []);
     const trainingSource = draftValue(trainingDraft, "source", record ? record.source : "");
     const timerSessionJson = draftValue(trainingDraft, "timerSessionJson", record?.rawJson?.timerSession || "");
-    const pain = metric ? metric.pain : record ? record.pain : { calf: 0, back: 0, wrist: 0, outerThigh: 0 };
-    const fatigue = metric ? metric.fatigue : record ? record.fatigue : "normal";
+    const pain = metric ? metric.pain : { calf: null, back: null, wrist: null, outerThigh: null };
+    const fatigue = metric ? metric.fatigue : null;
+    const measurementOnly = isMeasurementOnlyRecord(metric?.bodyMetricId);
     const weightKg = draftValue(statusDraft, "weightKg", metric && metric.weightKg !== null ? metric.weightKg : "");
     const waistCm = draftValue(statusDraft, "waistCm", metric && metric.waistCm !== null ? metric.waistCm : "");
     const bodyFatPct = draftValue(statusDraft, "bodyFatPct", metric && metric.bodyFatPct !== null ? metric.bodyFatPct : "");
     const muscleKg = draftValue(statusDraft, "muscleKg", metric && metric.muscleKg !== null ? metric.muscleKg : "");
-    const sleepQuality = draftValue(statusDraft, "sleepLevel", metric ? metric.sleepQuality : "normal");
-    const energy = draftValue(statusDraft, "energy", metric ? metric.energy : 3);
-    const fatigueLevel = draftValue(statusDraft, "fatigueLevel", fatigue);
+    const sleepQuality = statusDraftValue(statusDraft, "sleepLevel", metric ? metric.sleepQuality : null);
+    const energy = statusDraftValue(statusDraft, "energy", metric ? metric.energy : null);
+    const fatigueLevel = statusDraftValue(statusDraft, "fatigueLevel", fatigue);
     const painCalf = draftValue(statusDraft, "painCalf", pain.calf);
     const painBack = draftValue(statusDraft, "painBack", pain.back);
     const painWrist = draftValue(statusDraft, "painWrist", pain.wrist);
@@ -2147,6 +2380,7 @@
       </form>` : ""}
       ${visibleSections.status ? `<form class="editor-form" id="status-form">
         <input name="date" type="hidden" value="${state.selectedDate}">
+        <input name="bodyMetricId" type="hidden" value="${escapeHtml(metric?.bodyMetricId || "")}">
         ${formSection("晨起状态", "按当天起床后的状态填写，主要用于调整当天建议。", `
           <div class="status-editor">
             <div class="status-primary-grid">
@@ -2154,16 +2388,16 @@
             ${field("腰围（cm）", `<input name="waistCm" type="number" min="0" step="0.1" value="${escapeHtml(waistCm)}">`)}
             ${field("体脂率（%）", `<input name="bodyFatPct" type="number" min="0" max="80" step="0.1" value="${escapeHtml(bodyFatPct)}">`)}
             ${field("肌肉量（kg）", `<input name="muscleKg" type="number" min="0" step="0.1" value="${escapeHtml(muscleKg)}">`)}
-              ${sleepRangeField(sleepQuality)}
+              ${!measurementOnly ? `${sleepRangeField(sleepQuality)}
               ${rangeField("今日精力", "energy", energy, 1, 5, `${energy}/5`, "低", "高")}
-              ${fatigueRangeField(fatigueLevel)}
+              ${fatigueRangeField(fatigueLevel)}` : ""}
             </div>
-            <div class="status-pain-grid">
+            ${!measurementOnly ? `<div class="status-pain-grid">
               ${painField("小腿", "painCalf", painCalf)}
               ${painField("腰背", "painBack", painBack)}
               ${painField("手腕", "painWrist", painWrist)}
               ${painField("大腿外侧", "painOuterThigh", painOuterThigh)}
-            </div>
+            </div>` : `<p>此处仅编辑身体测量；手机晨起状态独立保存，在日期详情中只读查看。</p>`}
           </div>
         `)}
         ${formSection("状态备注", "", `
@@ -2201,49 +2435,58 @@
   }
 
   function field(label, input, full) {
+    const name = input.match(/\bname="([^"]+)"/)?.[1];
+    const id = name ? `field-${name}` : "";
+    const control = id ? input.replace(/<(input|select|textarea)\b/, `<$1 id="${escapeHtml(id)}"`) : input;
     return `
       <div class="form-field ${full ? "full" : ""}">
-        <label>${escapeHtml(label)}</label>
-        ${input}
+        <label ${id ? `for="${escapeHtml(id)}"` : ""}>${escapeHtml(label)}</label>
+        ${control}
       </div>
     `;
   }
 
   function rangeField(label, name, value, min, max, valueText, lowLabel, highLabel, kind = name, wide = false) {
+    const missing = toNullableNumber(value) === null;
     const current = clamp(Math.round(toNullableNumber(value) || min), min, max);
     return `
       <div class="range-field range-${kind} tone-${rangeTone(kind, current)} ${wide ? "range-wide" : ""}" style="--range-fill: ${rangeFill(current, min, max)}%;">
         <div class="range-head">
-          <label>${escapeHtml(label)}</label>
-          <span class="range-value" data-range-output>${escapeHtml(valueText)}</span>
+          <label for="range-${name}">${escapeHtml(label)}</label>
+          <span class="range-value" data-range-output>${escapeHtml(missing ? "未记录" : valueText)}</span>
         </div>
-        <input class="range-input" name="${name}" type="range" min="${min}" max="${max}" step="1" value="${current}" data-range-input data-range-kind="${kind}">
+        <input id="range-${name}" class="range-input" name="${name}" type="range" min="${min}" max="${max}" step="1" value="${current}" data-range-input data-range-kind="${kind}">
+        <input type="hidden" name="${name}Recorded" value="${!missing}">
+        <input type="hidden" name="${name}Changed" value="false">
         <div class="range-scale"><span>${escapeHtml(lowLabel)}</span><span>${escapeHtml(highLabel)}</span></div>
       </div>
     `;
   }
 
   function sleepRangeField(level) {
+    if (level == null || level === "") return rangeField("昨晚睡眠", "sleepLevel", null, 1, SLEEP_ORDER.length, "未记录", SLEEP_META.poor, SLEEP_META.good, "sleep");
     const current = /^\d+$/.test(String(level)) ? clamp(Math.round(Number(level)), 1, SLEEP_ORDER.length) : sleepRangeValue(SLEEP_META[level] ? level : "normal");
     const currentLevel = sleepFromRange(current);
     return rangeField("昨晚睡眠", "sleepLevel", current, 1, SLEEP_ORDER.length, SLEEP_META[currentLevel], SLEEP_META.poor, SLEEP_META.good, "sleep");
   }
 
   function fatigueRangeField(level) {
+    if (level == null || level === "") return rangeField("当前疲劳", "fatigueLevel", null, 1, FATIGUE_SLIDER_ORDER.length, "未记录", FATIGUE_META.severe, FATIGUE_META.low, "fatigue", true);
     const current = /^\d+$/.test(String(level)) ? clamp(Math.round(Number(level)), 1, FATIGUE_SLIDER_ORDER.length) : fatigueRangeValue(FATIGUE_META[level] ? level : "normal");
     const currentLevel = fatigueFromRange(current);
     return rangeField("当前疲劳", "fatigueLevel", current, 1, FATIGUE_SLIDER_ORDER.length, FATIGUE_META[currentLevel], FATIGUE_META.severe, FATIGUE_META.low, "fatigue", true);
   }
 
   function painField(label, name, value) {
-    const current = Math.min(3, clampPain(value));
+    const current = toNullableNumber(value) === null ? null : Math.min(3, clampPain(value));
     return `
       <div class="pain-field">
         <label>${escapeHtml(label)}</label>
-        <input type="hidden" name="${name}" value="${current}" data-pain-input="${name}">
+        <input type="hidden" name="${name}" value="${current ?? ""}" data-pain-input="${name}">
+        <input type="hidden" name="${name}Changed" value="false">
         <div class="segmented-control" role="group" aria-label="${escapeHtml(label)}不适程度">
           ${PAIN_LEVELS.map((level) => `
-            <button type="button" class="segment-button ${current === level.value ? "active" : ""}" data-pain-option="${name}" data-value="${level.value}">
+            <button type="button" class="segment-button ${current === level.value ? "active" : ""}" aria-pressed="${current === level.value}" data-pain-option="${name}" data-value="${level.value}">
               ${escapeHtml(level.label)}
             </button>
           `).join("")}
@@ -2345,7 +2588,7 @@
     const today = todayISO();
     const monthStart = `${year}-${pad(month)}-01`;
     const monthEnd = `${year}-${pad(month)}-${pad(daysInMonth)}`;
-    const virtualWorkouts = state.workouts.map((item) => ({ ...item }));
+    const virtualWorkouts = state.workouts.filter(item => item.countsTowardTraining !== false && item.calendarVisible !== false).map(item => ({ ...item }));
 
     for (let day = 1; day <= daysInMonth; day += 1) {
       const date = `${year}-${pad(month)}-${pad(day)}`;
@@ -2394,7 +2637,7 @@
 
   function getRollingRecommendation(date) {
     const today = todayISO();
-    const virtualWorkouts = state.workouts.map((item) => ({ ...item }));
+    const virtualWorkouts = state.workouts.filter(item => item.countsTowardTraining !== false && item.calendarVisible !== false).map(item => ({ ...item }));
     const cursor = parseIsoDate(today);
     const target = parseIsoDate(date);
     let recommendation = getRecommendation(date, virtualWorkouts);
@@ -2490,7 +2733,7 @@
       type: recommendation.type,
       status: recommendation.type === "rest" ? "skipped" : "completed",
       source: "forecast",
-      durationSec: recommendation.minutes * 60,
+      durationSec: recommendation.minutes == null ? null : recommendation.minutes * 60,
       fatigue: "normal",
       pain: { calf: 0, back: 0, wrist: 0, outerThigh: 0 },
       notes: ""
@@ -2525,7 +2768,7 @@
     const cells = [];
 
     for (let i = 0; i < offset; i += 1) {
-      cells.push(`<button type="button" class="day-cell empty" aria-hidden="true"></button>`);
+      cells.push(`<button type="button" class="day-cell empty" aria-hidden="true" tabindex="-1" disabled></button>`);
     }
 
     for (let day = 1; day <= daysInMonth; day += 1) {
@@ -2557,7 +2800,7 @@
 
     const trailingDays = weekCount * 7 - offset - daysInMonth;
     for (let i = 0; i < trailingDays; i += 1) {
-      cells.push(`<button type="button" class="day-cell empty" aria-hidden="true"></button>`);
+      cells.push(`<button type="button" class="day-cell empty" aria-hidden="true" tabindex="-1" disabled></button>`);
     }
 
     return `
@@ -2606,6 +2849,7 @@
 
     if (hasActualRecords) {
       sections.push(renderLayerSection("正式训练记录", records.map(renderRecordCard).join("")));
+      if (date <= todayISO() && coach) sections.push(renderLayerSection("每日简评", coach.summary(date)));
     }
 
     if (visibleTimerSessions.length) {
@@ -2615,6 +2859,8 @@
     if (metric) {
       sections.push(renderLayerSection("身体状态", renderMetricCard(metric)));
     }
+    const morning = getMorningCheckinForDate(date);
+    if (morning) sections.push(renderLayerSection("手机晨起状态", renderMorningCheckin(morning)));
 
     if (!sections.length) {
       return `<div class="empty-state">这一天还没有记录。</div>`;
@@ -2651,7 +2897,7 @@
         ${details ? `<p>${escapeHtml(details)}</p>` : ""}
         ${data.goal ? `<p>${escapeHtml(data.goal)}</p>` : ""}
         ${notes ? `<p>${escapeHtml(notes)}</p>` : ""}
-        ${data.routineId ? `
+        ${canExecuteCachedRoutine(data.routineId) ? `
           <div class="button-row compact-actions">
             <button type="button" data-action="open-timer-plan" data-plan-id="${escapeHtml(data.id)}">打开计时器</button>
           </div>
@@ -2680,7 +2926,7 @@
         ${details ? `<p>${escapeHtml(details)}</p>` : ""}
         ${planData.goal ? `<p>${escapeHtml(planData.goal)}</p>` : ""}
         ${notes ? `<p>${escapeHtml(notes)}</p>` : ""}
-        ${planData.routineId ? `
+        ${canExecuteCachedRoutine(planData.routineId) ? `
           <div class="button-row compact-actions">
             <button type="button" data-action="open-timer-adjustment" data-adjustment-id="${escapeHtml(data.id)}">打开计时器</button>
           </div>
@@ -2718,18 +2964,34 @@
   function renderMetricCard(metric) {
     const painSummary = formatPainSummary(metric.pain);
     const measureSummary = formatBodyMeasureSummary(metric);
+    const measurementOnly = isMeasurementOnlyRecord(metric.bodyMetricId);
     return `
       <div class="record-card">
         <div class="record-top">
-          <h3>晨起状态</h3>
+          <h3>${measurementOnly ? "身体测量" : "晨起状态"}</h3>
           <span class="tag">${escapeHtml(formatMetricTag(metric))}</span>
         </div>
-        <p>疲劳 ${FATIGUE_META[metric.fatigue]}，昨晚睡眠 ${SLEEP_META[metric.sleepQuality]}，今日精力 ${metric.energy}/5。</p>
+        ${!measurementOnly ? `<p>疲劳 ${FATIGUE_META[metric.fatigue] || "未记录"}，昨晚睡眠 ${SLEEP_META[metric.sleepQuality] || "未记录"}，今日精力 ${metric.energy == null ? "未记录" : `${metric.energy}/5`}。</p>` : ""}
         ${measureSummary ? `<p>${escapeHtml(measureSummary)}</p>` : ""}
-        ${painSummary ? `<p>不适：${escapeHtml(painSummary)}。</p>` : ""}
+        ${!measurementOnly ? `<p>不适：${escapeHtml(painSummary || (Object.values(metric.pain || {}).every(value => value != null) ? "无" : "未记录"))}。</p>` : ""}
         ${metric.notes ? `<p>${escapeHtml(metric.notes)}</p>` : ""}
       </div>
     `;
+  }
+
+  function getMorningCheckinForDate(date) {
+    return (state.records.status_checkins || []).filter(item => !item.deletedAt && item.data?.date === date && item.data.kind === "morning")
+      .sort((a, b) => String(b.data.observedAt).localeCompare(String(a.data.observedAt)))[0]?.data || null;
+  }
+
+  function renderMorningCheckin(data) {
+    const labels = { neck_shoulder: "颈肩", wrist: "手腕", lower_back: "腰背", hip_glute: "髋臀", thigh_knee: "大腿/膝", calf_ankle: "小腿/踝", other: "其他" };
+    const pain = Array.isArray(data.pain) ? (data.pain.length ? data.pain.map(item => `${labels[item.region] || "其他"} ${item.severity}/5`).join("、") : "无") : "未记录";
+    const scale = key => data[key] == null ? "未记录" : `${data[key]}/5`;
+    return `<article class="record-card"><h3>晨起状态（只读）</h3>
+      <p>睡眠时长 ${escapeHtml(data.sleepDurationMinutes == null ? "未记录" : `${data.sleepDurationMinutes} 分钟`)}，深睡 ${escapeHtml(data.deepSleepMinutes == null ? "未记录" : `${data.deepSleepMinutes} 分钟`)}。</p>
+      <p>睡眠感受 ${escapeHtml(scale("sleepQuality"))}，精力 ${escapeHtml(scale("energy"))}，疲劳 ${escapeHtml(scale("fatigue"))}。</p>
+      <p>不适：${escapeHtml(pain)}</p>${data.note ? `<p>${escapeHtml(data.note)}</p>` : ""}</article>`;
   }
 
   function renderTimerSessionsPage() {
@@ -3205,7 +3467,7 @@
     if (metric.waistCm !== null && metric.waistCm !== undefined) return `${formatNumber(metric.waistCm, 1)} cm`;
     if (metric.bodyFatPct !== null && metric.bodyFatPct !== undefined) return `${formatNumber(metric.bodyFatPct, 1)}%`;
     if (metric.muscleKg !== null && metric.muscleKg !== undefined) return `${formatNumber(metric.muscleKg, 1)} kg`;
-    return FATIGUE_META[metric.fatigue];
+    return FATIGUE_META[metric.fatigue] || "未记录";
   }
 
   function formatBodyMeasureSummary(metric) {
@@ -3261,7 +3523,7 @@
             <div class="settings-form-grid">
             <label>
               <span>API 地址</span>
-              <input type="url" name="apiBase" placeholder="https://your-worker.workers.dev/api" value="${escapeHtml(apiBase)}">
+              <input type="url" name="apiBase" placeholder="https://api.shenk.top/api" value="${escapeHtml(apiBase)}">
             </label>
             <label>
               <span>Timer 地址</span>
@@ -3340,6 +3602,31 @@
   }
 
   function bindEvents() {
+    coach?.bind();
+    app.querySelectorAll("[data-today-metric]").forEach(button => button.addEventListener("click", () => {
+      state.todayMetric = button.dataset.todayMetric;
+      render();
+      app.querySelector(`[data-today-metric="${state.todayMetric}"]`)?.focus();
+    }));
+    app.querySelectorAll("[data-plan-section]").forEach(button => button.addEventListener("click", () => {
+      state.planSection = button.dataset.planSection;
+      render();
+      app.querySelector(`[data-plan-section="${state.planSection}"]`)?.focus();
+    }));
+    app.querySelectorAll("[data-open-feedback]").forEach(button => button.addEventListener("click", () => {
+      state.planSection = "feedback";
+      state.activeTab = "plan";
+      render();
+      app.querySelector("#main-content")?.focus();
+    }));
+    app.querySelectorAll("[data-today-edit]").forEach(button => button.addEventListener("click", () => {
+      const section = button.dataset.todayEdit;
+      openDateDrawer(todayISO());
+      detailReturnAction = section;
+      if (section === "training" && getWorkoutByDate(todayISO())) return;
+      enableSelectedEditorSection(section);
+      app.querySelector(`#${section === "status" ? "status" : "training"}-form input:not([type="hidden"])`)?.focus();
+    }));
     app.querySelectorAll("[data-tab]").forEach((button) => {
       button.addEventListener("click", () => {
         state.activeTab = button.dataset.tab;
@@ -3350,8 +3637,9 @@
         state.editMode = false;
         clearEditorDrafts();
         state.message = "";
-        if (["calendar", "records", "data"].includes(state.activeTab)) schedulePassiveCloudRefresh(200);
+        if (["today", "calendar", "records", "data"].includes(state.activeTab)) schedulePassiveCloudRefresh(200);
         render();
+        app.querySelector(`#main-content`)?.focus();
       });
     });
 
@@ -3463,8 +3751,11 @@
         const name = button.dataset.painOption;
         const input = app.querySelector(`[data-pain-input="${name}"]`);
         if (input) input.value = button.dataset.value;
+        const changed = input?.form?.querySelector(`[name="${name}Changed"]`);
+        if (changed) changed.value = "true";
         app.querySelectorAll(`[data-pain-option="${name}"]`).forEach((option) => {
           option.classList.toggle("active", option === button);
+          option.setAttribute("aria-pressed", String(option === button));
         });
       });
     });
@@ -3475,7 +3766,11 @@
 
     const trainingForm = app.querySelector("#training-form");
     if (trainingForm) {
-      trainingForm.addEventListener("submit", handleTrainingSubmit);
+      trainingForm.addEventListener("submit", event => {
+        event.preventDefault();
+        const currentTarget = event.currentTarget;
+        runUiAction(() => handleTrainingSubmit({ preventDefault() {}, currentTarget }));
+      });
       const typeSelect = trainingForm.querySelector('select[name="type"]');
       const statusSelect = trainingForm.querySelector('select[name="status"]');
       if (typeSelect && statusSelect) {
@@ -3488,7 +3783,11 @@
 
     const statusForm = app.querySelector("#status-form");
     if (statusForm) {
-      statusForm.addEventListener("submit", handleStatusSubmit);
+      statusForm.addEventListener("submit", event => {
+        event.preventDefault();
+        const currentTarget = event.currentTarget;
+        runUiAction(() => handleStatusSubmit({ preventDefault() {}, currentTarget }));
+      });
     }
 
     bindAction("month-prev", () => shiftMonth(-1));
@@ -3521,7 +3820,7 @@
 
   function bindAction(action, handler) {
     app.querySelectorAll(`[data-action="${action}"]`).forEach((element) => {
-      element.addEventListener("click", () => handler(element));
+      element.addEventListener("click", () => runUiAction(() => handler(element)));
     });
   }
 
@@ -3585,12 +3884,20 @@
     return draft && Object.prototype.hasOwnProperty.call(draft, key) ? draft[key] : fallback;
   }
 
-  function updateRangeOutput(input) {
+  function statusDraftValue(draft, key, fallback) {
+    return draft[`${key}Recorded`] === "false" ? null : draftValue(draft, key, fallback);
+  }
+
+  function updateRangeOutput(input, record = true) {
     const field = input.closest(".range-field");
     const output = field?.querySelector("[data-range-output]");
     if (!output) return;
     const kind = input.dataset.rangeKind;
-    output.textContent = rangeDisplayText(kind, input.value);
+    const recorded = input.form?.querySelector(`[name="${input.name}Recorded"]`);
+    if (record && recorded) recorded.value = "true";
+    const changed = input.form?.querySelector(`[name="${input.name}Changed"]`);
+    if (record && changed) changed.value = "true";
+    output.textContent = recorded?.value === "false" ? "未记录" : rangeDisplayText(kind, input.value);
     field.style.setProperty("--range-fill", `${rangeFill(Number(input.value), Number(input.min), Number(input.max))}%`);
     field.classList.remove("tone-good", "tone-steady", "tone-warning", "tone-risk");
     field.classList.add(`tone-${rangeTone(kind, input.value)}`);
@@ -3639,11 +3946,10 @@
 
   async function persistFeedbackExport() {
     const output = buildFeedbackExport(state.feedbackDays);
-    state.feedbackExport = output;
-    upsertSharedEnvelope(state.records, "feedback_summaries", output.summary);
     const message = `已生成 ${output.period.from} - ${output.period.to} 反馈摘要`;
-    await saveSnapshot(message);
-    await autoPushDirtyRecords(message);
+    await commitRecordMutation(() => upsertSharedEnvelope(state.records, "feedback_summaries", output.summary), message);
+    state.feedbackExport = output;
+    syncAfterLocalSave(message);
     return output;
   }
 
@@ -3729,18 +4035,19 @@
   }
 
   function metricToFeedback(metric) {
+    const recordedFatigue = findSharedRecord("body_metrics", metric.bodyMetricId)?.data?.fatigue ?? metric.fatigue;
     return {
       date: metric.date,
       weightKg: toNullableNumber(metric.weightKg),
       waistCm: toNullableNumber(metric.waistCm),
       bodyFatPct: toNullableNumber(metric.bodyFatPct),
       muscleKg: toNullableNumber(metric.muscleKg),
-      sleepQuality: metric.sleepQuality || "normal",
-      sleepLabel: SLEEP_META[metric.sleepQuality] || "一般",
+      sleepQuality: metric.sleepQuality ?? null,
+      sleepLabel: SLEEP_META[metric.sleepQuality] || "未记录",
       energy: toNullableNumber(metric.energy),
-      fatigue: normalizeSharedFatigue(metric.fatigue),
-      fatigueLabel: FATIGUE_META[metric.fatigue] || FATIGUE_META[sharedFatigueToLegacy(metric.fatigue)] || "正常",
-      painSummary: formatPainSummary(metric.pain) || "无",
+      fatigue: recordedFatigue == null ? null : typeof recordedFatigue === "number" ? recordedFatigue : normalizeSharedFatigue(recordedFatigue),
+      fatigueLabel: metric.fatigue == null ? "未记录" : FATIGUE_META[metric.fatigue] || FATIGUE_META[sharedFatigueToLegacy(metric.fatigue)] || "未记录",
+      painSummary: formatPainSummary(metric.pain) || (Object.values(metric.pain || {}).length && Object.values(metric.pain).every(value => value != null) ? "无" : "未记录"),
       notes: formatPublicNotes(metric.notes)
     };
   }
@@ -3854,7 +4161,7 @@
 
   function summarizePainTrend(metrics) {
     return metrics
-      .map((metric) => ({ date: metric.date, pain: formatPainSummary(metric.pain), fatigue: FATIGUE_META[metric.fatigue] || "正常" }))
+      .map((metric) => ({ date: metric.date, pain: formatPainSummary(metric.pain), fatigue: FATIGUE_META[metric.fatigue] || "未记录" }))
       .filter((item) => item.pain || item.fatigue !== "正常");
   }
 
@@ -3966,7 +4273,7 @@
     }
     if (!window.confirm(`确认写入计划草案？将新增 ${preview.totals.add} 条，更新 ${preview.totals.update} 条，删除 ${preview.totals.delete} 条。`)) return;
     if (preview.deleteCount && !window.confirm(`本次包含 ${preview.deleteCount} 条删除。删除只会处理草案里明确 operation: "delete" 或 deletedAt 的记录。确认继续？`)) return;
-    const result = applyCoachPlanPatch(patch);
+    const result = await commitRecordMutation(() => applyCoachPlanPatch(patch));
     state.planPatchText = "";
     state.planPatchPreview = null;
     if (result.firstDate) state.visibleMonth = result.firstDate.slice(0, 7);
@@ -3975,10 +4282,7 @@
       ? `，日历安排新增 ${result.calendarAdded}，更新 ${result.calendarUpdated}，删除 ${result.calendarDeleted}`
       : "，日历安排未变化";
     const message = `计划草案已写入：新增 ${result.added}，更新 ${result.updated}，删除 ${result.deleted}${dailyMessage}`;
-    await saveSnapshot(message);
-    await autoPushDirtyRecords(message);
-    state.message = message;
-    render();
+    syncAfterLocalSave(message);
   }
 
   function clearPlanPatchInput() {
@@ -4326,6 +4630,7 @@
     if (!isIsoDate(patch.effectiveFrom)) errors.push("effectiveFrom 必须是 YYYY-MM-DD。");
     if (patch.effectiveTo && !isIsoDate(patch.effectiveTo)) errors.push("effectiveTo 必须是 YYYY-MM-DD。");
     if (patch.replaceMode === true) errors.push("计划草案只接受 merge/upsert，不接受 replaceMode: true。");
+    if (patch.goalSets !== undefined && (!Array.isArray(patch.goalSets) || patch.goalSets.length)) errors.push("这份草案包含个人目标，请在手机端预览并确认整份草案。");
     if (patch.planTemplate !== undefined) errors.push("Contract v2 使用 planTemplates 数组，不再接受 planTemplate 单对象。");
     ["planTemplates", "routineTemplates", "dailyPlanItems", "planAdjustments"].forEach((field) => {
       if (patch[field] !== undefined && !Array.isArray(patch[field])) errors.push(`${field} 必须是数组。`);
@@ -4625,11 +4930,8 @@
       archivedAt: nextLifecycle === "archived" ? now : null,
       updatedAt: now
     });
-    upsertSharedEnvelope(state.records, "routine_templates", data, existing);
-    refreshLegacyCachesFromSharedRecords();
-    await saveSnapshot();
-    await autoPushDirtyRecords(nextLifecycle === "published" ? "方案已启用" : "方案已停用");
-    render();
+    await commitRecordMutation(() => upsertSharedEnvelope(state.records, "routine_templates", data, existing));
+    syncAfterLocalSave(nextLifecycle === "published" ? "方案已启用" : "方案已停用");
   }
 
   async function deleteRoutineTemplate(id) {
@@ -4637,11 +4939,8 @@
     if (!existing || existing.deletedAt) return;
     const title = getPlanItemDisplayTitle(existing.data || {}) || "该方案";
     if (!window.confirm(`删除“${title}”？历史训练记录不会受影响。`)) return;
-    if (!markSharedRecordDeleted("routine_templates", { id }, new Date().toISOString())) return;
-    refreshLegacyCachesFromSharedRecords();
-    await saveSnapshot();
-    await autoPushDirtyRecords("方案已删除");
-    render();
+    if (!await commitRecordMutation(() => markSharedRecordDeleted("routine_templates", { id }, new Date().toISOString()))) return;
+    syncAfterLocalSave("方案已删除");
   }
 
   function previousDate(date) {
@@ -4732,24 +5031,56 @@
       durationSec: isRest || durationMin === null ? null : Math.round(durationMin * 60),
       distanceKm: isRest ? null : toNullableNumber(data.get("distanceKm")),
       avgHeartRate: isRest ? null : toNullableNumber(data.get("avgHeartRate")),
-      fatigue: existing ? existing.fatigue : "normal",
-      pain: existing ? existing.pain : { calf: 0, back: 0, wrist: 0, outerThigh: 0 },
+      fatigue: existing ? existing.fatigue : null,
+      pain: existing ? existing.pain : legacyPain(null),
       notes: String(data.get("trainingNotes") || "").trim(),
       rawJson,
       createdAt: existing ? existing.createdAt : now,
       updatedAt: now
     });
 
-    upsertWorkout(workout);
+    await commitRecordMutation(() => {
+      const original = existing?.trainingLogId ? findSharedRecord("training_logs", existing.trainingLogId) : null;
+      if (requestedTrainingLogId && !original) throw new Error("原训练记录不可用，请保留输入并刷新");
+      if (!original) {
+        const fact = requestedTimerSessionId ? findTimerSessionById(requestedTimerSessionId) : null;
+        if (requestedTimerSessionId && (!fact || !canDraftTimerSessionTraining(fact.data))) throw new Error("计时记录未显式允许计入训练，不能生成正式记录");
+        if (!fact) { upsertWorkout(workout); return; }
+        const record = workoutToTrainingLogData(workout);
+        record.calendarVisible = fact.data.calendarVisible;
+        record.countsTowardTraining = fact.data.countsTowardTraining;
+        const version = fact.contractVersion === "2.0" ? "2.0" : SHARED_CONTRACT_VERSION;
+        if (version === "2.0") {
+          record.source = fact.data.devicePlatform === "android" ? "native_timer" : "timer";
+          if (record.avgHeartRate != null) record.averageHeartRate = record.avgHeartRate;
+          delete record.avgHeartRate;
+          Object.keys(record).forEach(key => { if (record[key] === null) delete record[key]; });
+        }
+        upsertSharedEnvelope(state.records, "training_logs", record, null, { contractVersion: version });
+        return;
+      }
+      const edited = cloneJson(original.data);
+      edited.date = date;
+      if (workoutType !== existing.type) edited.type = toSharedTrainingType(workoutType);
+      if (workoutStatus !== existing.status || workoutType !== existing.type) edited.status = toSharedCompletionStatus(workoutStatus, edited.type);
+      applyNumericFormValue(edited, "durationSec", data.get("durationMin"), existing.durationSec == null ? "" : Math.round(existing.durationSec / 60), value => Math.round(value * 60));
+      applyNumericFormValue(edited, "distanceKm", data.get("distanceKm"), existing.distanceKm ?? "");
+      const heartField = original.contractVersion === "2.0" || "averageHeartRate" in edited ? "averageHeartRate" : "avgHeartRate";
+      applyNumericFormValue(edited, heartField, data.get("avgHeartRate"), existing.avgHeartRate ?? "");
+      if (heartField === "averageHeartRate" && "avgHeartRate" in edited && data.get("avgHeartRate") !== null && String(data.get("avgHeartRate")) !== String(existing.avgHeartRate ?? "")) {
+        if (edited.averageHeartRate === undefined) delete edited.avgHeartRate; else edited.avgHeartRate = edited.averageHeartRate;
+      }
+      edited.notes = workout.notes;
+      edited.updatedAt = now;
+      upsertSharedEnvelope(state.records, "training_logs", edited, original);
+    });
     state.selectedDate = date;
     state.visibleMonth = date.slice(0, 7);
     state.detailOpen = true;
     pendingDetailFocus = true;
     closeEditorSection("training");
     const message = `已保存训练 ${date}`;
-    await saveSnapshot(message);
-    await autoPushDirtyRecords(message);
-    render();
+    syncAfterLocalSave(message);
   }
 
   async function handleStatusSubmit(event) {
@@ -4758,45 +5089,40 @@
     const data = new FormData(event.currentTarget);
     const date = String(data.get("date"));
     if (!isIsoDate(date)) return;
-    const existing = getMetricByDate(date);
+    const requestedId = optionalString(data.get("bodyMetricId"));
+    const existing = requestedId ? state.bodyMetrics.find(item => item.bodyMetricId === requestedId) : getMetricByDate(date);
+    if (requestedId && !existing) throw new Error("原测量记录不可用，请保留输入并刷新");
     const now = new Date().toISOString();
-    const weightKg = toNullableNumber(data.get("weightKg"));
-    const waistCm = toNullableNumber(data.get("waistCm"));
-    const bodyFatPct = toNullableNumber(data.get("bodyFatPct"));
-    const muscleKg = toNullableNumber(data.get("muscleKg"));
-    const energy = toNullableNumber(data.get("energy"));
-    const sleepQuality = sleepFromRange(data.get("sleepLevel"));
-    const metric = normalizeBodyMetrics([{
-      id: existing ? existing.id : makeId(),
-      date,
-      weightKg,
-      waistCm,
-      bodyFatPct,
-      muscleKg,
-      sleepQuality: SLEEP_META[sleepQuality] ? sleepQuality : "normal",
-      energy: clamp(energy || 3, 1, 5),
-      fatigue: fatigueFromRange(data.get("fatigueLevel")),
-      pain: {
-        calf: data.get("painCalf"),
-        back: data.get("painBack"),
-        wrist: data.get("painWrist"),
-        outerThigh: data.get("painOuterThigh")
-      },
-      notes: String(data.get("statusNotes") || "").trim(),
-      createdAt: existing ? existing.createdAt : now,
-      updatedAt: now
-    }])[0];
-    if (!metric) return;
-    upsertMetric(metric);
+    await commitRecordMutation(() => {
+      const original = existing?.bodyMetricId ? findSharedRecord("body_metrics", existing.bodyMetricId) : null;
+      const edited = original ? cloneJson(original.data) : { id: `metric_${date}`, date, createdAt: now };
+      for (const key of ["weightKg", "waistCm", "bodyFatPct", "muscleKg"]) applyNumericFormValue(edited, key, data.get(key), existing?.[key] ?? "");
+      if (!isMeasurementOnlyData(edited)) {
+        const recorded = key => data.get(`${key}Recorded`) !== "false" && data.get(`${key}Changed`) !== "false" && toNullableNumber(data.get(key)) !== null;
+        if (recorded("sleepLevel")) edited.sleepQuality = sleepFromRange(data.get("sleepLevel"));
+        if (recorded("energy")) edited.energy = clamp(Number(data.get("energy")), 1, 5);
+        if (recorded("fatigueLevel")) edited.fatigue = legacyFatigueToShared(fatigueFromRange(data.get("fatigueLevel")));
+        const pain = { ...(edited.pain || {}) };
+        Object.entries({ calf: "painCalf", back: "painBack", wrist: "painWrist", outerThigh: "painOuterThigh" }).forEach(([key, name]) => {
+          if (data.get(`${name}Changed`) !== "false" && toNullableNumber(data.get(name)) !== null) {
+            pain[key] = clampPain(data.get(name));
+            const alias = { calf: "calfRightOuter", back: "backLeftLower", outerThigh: "hipRightOuter" }[key];
+            if (alias && alias in pain) pain[alias] = pain[key];
+          }
+        });
+        if (Object.keys(pain).length) edited.pain = pain;
+      }
+      if (data.get("statusNotes") !== null) edited.notes = String(data.get("statusNotes")).trim();
+      edited.updatedAt = now;
+      upsertSharedEnvelope(state.records, "body_metrics", edited, original);
+    });
     state.selectedDate = date;
     state.visibleMonth = date.slice(0, 7);
     state.detailOpen = true;
     pendingDetailFocus = true;
     closeEditorSection("status");
     const message = `已保存状态 ${date}`;
-    await saveSnapshot(message);
-    await autoPushDirtyRecords(message);
-    render();
+    syncAfterLocalSave(message);
   }
 
   function findWorkoutForTrainingSubmit(date, trainingLogId, timerSessionId) {
@@ -4958,12 +5284,26 @@
   }
 
   function openTimerUrl(planItem) {
+    if (planItem.routineId && !canExecuteCachedRoutine(planItem.routineId)) {
+      state.message = "方案未缓存或权威字段不完整，请同步或修正后再开始";
+      render();
+      return;
+    }
     state.timerFrameUrl = buildTimerUrl(planItem);
     state.activeTab = "timer";
     state.detailOpen = false;
     state.editMode = false;
     clearEditorDrafts();
     render();
+  }
+
+  function canExecuteCachedRoutine(id) {
+    const routine = findSharedRecord("routine_templates", id)?.data;
+    if (!routine || routine.lifecycle !== "published" || routine.timerVisible !== true) return false;
+    const errors = [];
+    validateRoutineTemplateAuthority(routine, 0, errors);
+    validateRoutineTemplateSteps(routine, 0, errors);
+    return errors.length === 0;
   }
 
   function getBaseTimerUrl() {
@@ -4985,6 +5325,20 @@
     return url.toString();
   }
 
+  function applyNumericFormValue(target, key, input, previousDisplay, convert = value => value) {
+    if (input === null || String(input) === String(previousDisplay)) return;
+    const number = toNullableNumber(input);
+    if (number === null) delete target[key]; else target[key] = convert(number);
+  }
+
+  function isMeasurementOnlyData(data) {
+    return Boolean(data?.observedAt && data.context && data.source);
+  }
+
+  function isMeasurementOnlyRecord(id) {
+    return isMeasurementOnlyData(findSharedRecord("body_metrics", id)?.data);
+  }
+
   function upsertMetric(metric) {
     const data = bodyMetricToSharedData(metric);
     if (!data) return;
@@ -4994,29 +5348,26 @@
 
   async function deleteSelectedDate() {
     if (!window.confirm(`删除 ${state.selectedDate} 的训练和身体记录？`)) return;
-    markSharedRecordsDeletedByDate(["training_logs", "body_metrics"], state.selectedDate);
-    refreshLegacyCachesFromSharedRecords();
+    const date = state.selectedDate;
+    await commitRecordMutation(() => markSharedRecordsDeletedByDate(["training_logs", "body_metrics"], date));
     state.editMode = false;
     clearEditorDrafts();
-    await saveSnapshot(`已删除 ${state.selectedDate}`);
-    render();
+    syncAfterLocalSave(`已删除 ${date}`);
   }
 
   async function restoreSeed() {
     if (!window.confirm("恢复种子记录会替换当前本地数据。继续？")) return;
-    state.records = createEmptySharedRecords();
-    seedWorkouts().forEach((workout) => upsertSharedEnvelope(
-      state.records,
-      "training_logs",
-      workoutToTrainingLogData(workout, { compatSource: "seed" })
-    ));
-    refreshLegacyCachesFromSharedRecords();
+    await commitRecordMutation(() => {
+      state.records = createEmptySharedRecords();
+      seedWorkouts().forEach((workout) => upsertSharedEnvelope(
+        state.records, "training_logs", workoutToTrainingLogData(workout, { compatSource: "seed" })
+      ));
+    }, "已恢复历史种子记录");
     state.selectedDate = todayISO();
     state.visibleMonth = state.selectedDate.slice(0, 7);
     state.detailOpen = false;
     state.editMode = false;
     clearEditorDrafts();
-    await saveSnapshot("已恢复历史种子记录");
     render();
   }
 
@@ -5041,6 +5392,7 @@
 
   function openDateDrawer(date) {
     if (!date) return;
+    detailReturnAction = "";
     detailReturnDate = date;
     pendingDetailFocus = true;
     state.selectedDate = date;
@@ -5141,13 +5493,16 @@
 
   function closeDetail() {
     const returnDate = detailReturnDate || state.selectedDate;
+    const returnAction = detailReturnAction;
     state.detailOpen = false;
     state.editMode = false;
     clearEditorDrafts();
     render();
     detailReturnDate = "";
+    detailReturnAction = "";
     window.setTimeout(() => {
-      app.querySelector(`[data-date="${returnDate}"]`)?.focus();
+      const target = returnAction ? app.querySelector(`[data-today-edit="${returnAction}"]`) : app.querySelector(`[data-date="${returnDate}"]`);
+      (target || app.querySelector("#main-content"))?.focus();
     }, 0);
   }
 
@@ -5201,12 +5556,9 @@
           return;
         }
         const snapshot = normalizeSnapshot(payload);
-        state.records = mergeSharedRecords(state.records, snapshot.records);
-        refreshLegacyCachesFromSharedRecords();
         const message = "JSON 已导入";
-        await saveSnapshot(message);
-        await autoPushDirtyRecords(message);
-        render();
+        await commitRecordMutation(() => { state.records = mergeSharedRecords(state.records, snapshot.records); }, message);
+        syncAfterLocalSave(message);
       } catch (error) {
         state.message = "JSON 导入失败";
         render();
@@ -5387,14 +5739,9 @@
   }
 
   function getOutboxRecordsToPush() {
-    const recordsByKey = new Map(getAllSharedRecords().map((record) => [`${record.entity}:${record.id}`, record]));
-    const queued = (state.outbox || []).map((entry) => recordsByKey.get(entry.key) || entry.envelope).filter((item) => (
-      item &&
-      SHENK_WRITE_ENTITIES.includes(item.entity) &&
-      item.syncState !== "clean" &&
-      !item.conflict
-    ));
-    return queued.length ? queued : getDirtySharedRecords();
+    // Committed record state mirrors the transactional outbox. A stale cached
+    // subset of outbox rows must not suppress a newly committed operation.
+    return getDirtySharedRecords();
   }
 
   function buildOutboxEntries(records = state.records) {
@@ -5408,7 +5755,7 @@
       entity: item.entity,
       recordId: item.id,
       operation: item.deletedAt ? "delete" : "upsert",
-      baseRevision: item.revision || 0,
+      baseRevision: item.baseRevision ?? item.revision ?? 0,
       envelope: cloneJson(item),
       createdAt: item.createdAt || new Date().toISOString()
     }));
@@ -5522,7 +5869,7 @@
   async function testSyncConnection() {
     await runSyncTask(async () => {
       const result = await syncRequest("/health", { method: "GET", auth: false });
-      state.syncStatus.lastResult = result.ok ? `连接正常：${result.service || "shenke-cloud-db"}` : "连接返回异常";
+      state.syncStatus.lastResult = result.ok ? `连接正常：${new URL(state.syncConfig.apiBase || DEFAULT_CLOUD_API_BASE).host}` : "连接返回异常";
       state.syncStatus.lastError = "";
     });
   }
@@ -5536,7 +5883,6 @@
       saveSyncConfig({ lastSyncAt: now });
       state.syncStatus.lastResult = "云端读写完成";
       state.syncStatus.lastError = "";
-      await saveSnapshot();
     });
   }
 
@@ -5574,6 +5920,15 @@
       scheduleAutoPushRetry(localMessage);
       return;
     }
+    if (getConflictRecords().length) {
+      state.message = `${localMessage}，存在待处理冲突`;
+      return;
+    }
+    if (getDirtySharedRecords().length) {
+      state.message = `${localMessage}，云端稍后同步`;
+      scheduleAutoPushRetry(localMessage, 1200, false);
+      return;
+    }
     clearAutoPushRetry();
     state.message = `${localMessage}，已同步云端`;
   }
@@ -5596,7 +5951,7 @@
     const entries = buildOutboxEntries();
     if (!entries.length) return;
     try {
-      await EntityStore.scheduleRetry(entries.map((entry) => entry.key), nextAttemptAt);
+      await EntityStore.scheduleRetry(entries, nextAttemptAt);
       const outbox = await EntityStore.loadOutbox();
       if (Array.isArray(outbox)) state.outbox = outbox;
     } catch (error) {
@@ -5615,8 +5970,10 @@
 
   async function doPullCloudRecords() {
     const watermarkKey = `committed-pull-v2:${state.syncConfig.apiBase}`;
+    const reconciliationKey = `cross-client-w2:${state.syncConfig.apiBase}`;
     // A new key safely reconciles records skipped by the old response-time cursor.
-    const since = state.entityStoreAvailable ? await EntityStore.getMetaValue(watermarkKey) : null;
+    const reconciled = state.entityStoreAvailable ? await EntityStore.getMetaValue(reconciliationKey) : false;
+    const since = reconciled ? await EntityStore.getMetaValue(watermarkKey) : null;
     const records = [];
     let cursor = null;
     let result = null;
@@ -5627,7 +5984,7 @@
           contractVersion: SHARED_CONTRACT_VERSION,
           deviceId: getDeviceId(),
           since,
-          entities: SHARED_ENTITIES,
+          entities: SHARED_ENTITIES.filter(entity => entity !== "status_checkins" && !COACH_ENTITIES.includes(entity)),
           limit: 200,
           cursor
         }
@@ -5637,57 +5994,94 @@
       pageCount += 1;
       if (pageCount > 100 && cursor) throw new Error("云端增量记录过多，请稍后重试。");
     } while (cursor);
-    if (records.length) {
-      state.records = mergeSharedRecords(state.records, recordsArrayToBucket(records), { source: "cloud" });
-      refreshLegacyCachesFromSharedRecords();
-    }
     const now = result?.serverTime || new Date().toISOString();
+    const checkinKey = `status-checkins-v2:${state.syncConfig.apiBase}`;
+    const checkinSince = state.entityStoreAvailable ? await EntityStore.getMetaValue(checkinKey) : null;
+    let checkinCursor = null, checkinTime = checkinSince, checkinPages = 0;
+    do {
+      const page = await syncRequest("/records/query", { body: {
+        contractVersion: "2.0", deviceId: getDeviceId(), entities: ["status_checkins"],
+        since: checkinSince, cursor: checkinCursor, limit: 200
+      } });
+      records.push(...(page.records || []).filter(item => item.entity === "status_checkins"));
+      checkinTime = page.serverTime || checkinTime;
+      checkinCursor = page.nextCursor || null;
+      if (++checkinPages > 100 && checkinCursor) throw new Error("晨起状态增量过多，请稍后重试");
+    } while (checkinCursor);
+    // This stream has its own watermark so existing clients also receive historical results.
+    const coachKey = `coach-v2:${state.syncConfig.apiBase}`;
+    const coachSince = state.entityStoreAvailable ? await EntityStore.getMetaValue(coachKey) : null;
+    let coachCursor = null, coachTime = coachSince, coachPages = 0;
+    do {
+      const page = await syncRequest("/records/query", { body: {
+        contractVersion: "2.0", deviceId: getDeviceId(), entities: COACH_ENTITIES,
+        since: coachSince, cursor: coachCursor, limit: 200
+      } });
+      records.push(...(page.records || []).filter(item => COACH_ENTITIES.includes(item.entity)));
+      coachTime = page.serverTime || coachTime;
+      coachCursor = page.nextCursor || null;
+      if (++coachPages > 100 && coachCursor) throw new Error("教练记录增量过多，请稍后重试");
+    } while (coachCursor);
+    await commitRecordMutation(() => {
+      if (records.length) state.records = mergeSharedRecords(state.records, recordsArrayToBucket(records), { source: "cloud" });
+    }, null, { [watermarkKey]: now, [reconciliationKey]: true,
+      ...(checkinTime ? { [checkinKey]: checkinTime } : {}), ...(coachTime ? { [coachKey]: coachTime } : {}) });
     const draftableTimers = countDraftableTimerSessions();
     state.syncStatus.lastResult = `已读取 ${records.length} 条云端记录${draftableTimers ? `，${draftableTimers} 条计时器记录可补训练` : ""}`;
     state.syncStatus.lastError = "";
-    await saveSnapshot(null, { [watermarkKey]: now });
     saveSyncConfig({ lastPullAt: now, lastSyncAt: now });
   }
 
   async function doPushDirtyRecords() {
-    state.records = normalizeSharedRecords(state.records);
-    const records = getOutboxRecordsToPush();
-    if (!records.length) {
-      clearAutoPushRetry();
-      const now = new Date().toISOString();
-      saveSyncConfig({ lastPushAt: now, lastSyncAt: now });
-      state.syncStatus.lastResult = "没有待写入云端的记录";
-      state.syncStatus.lastError = "";
-      await saveSnapshot();
-      return;
+    await recordMutationTail;
+    // Visit each initially queued key once; edits made during this run stay queued.
+    const pending = getOutboxRecordsToPush();
+    if (pending.some(item => !["1.0", "2.0"].includes(item.contractVersion))) throw new Error("本地记录契约版本不支持，未发送");
+    const batches = [];
+    for (const version of ["1.0", "2.0"]) {
+      const keys = pending.filter(item => item.contractVersion === version).map(item => `${item.entity}:${item.id}`);
+      for (let offset = 0; offset < keys.length; offset += SYNC_BATCH_SIZE) batches.push({ version, keys: new Set(keys.slice(offset, offset + SYNC_BATCH_SIZE)) });
     }
-    const result = await syncRequest("/records/upsert", {
-      body: {
-        contractVersion: SHARED_CONTRACT_VERSION,
-        deviceId: getDeviceId(),
-        records: records.map((item) => ({
-          contractVersion: item.contractVersion || SHARED_CONTRACT_VERSION,
-          entity: item.entity,
-          id: item.id,
-          baseRevision: item.revision || 0,
-          data: item.data,
-          revision: item.revision || 1,
-          deviceId: item.deviceId || getDeviceId(),
-          createdAt: item.createdAt,
-          updatedAt: item.updatedAt,
-          deletedAt: item.deletedAt || null
-        }))
-      }
-    });
-    markAcceptedRecords(result.accepted || []);
-    markConflictRecords(result.conflicts || []);
-    refreshLegacyCachesFromSharedRecords();
+    let accepted = 0, conflicts = 0, rejected = 0;
+    for (const batch of batches) {
+      await recordMutationTail;
+      const records = cloneJson(getOutboxRecordsToPush().filter(item => item.contractVersion === batch.version && batch.keys.has(`${item.entity}:${item.id}`)));
+      if (!records.length) continue;
+      if (state.entityStoreAvailable) await EntityStore.assertCurrent(records);
+      const result = await syncRequest("/records/upsert", {
+        body: {
+          contractVersion: batch.version,
+          deviceId: getDeviceId(),
+          records: records.map(toWireRecord)
+        }
+      });
+      const sentKeys = new Set(records.map(item => `${item.entity}:${item.id}`));
+      const validAccepted = (result.accepted || []).filter(item => Number.isInteger(item.revision) && item.revision > 0 && sentKeys.has(`${item.entity}:${item.id}`));
+      const validConflicts = (result.conflicts || []).filter(item => sentKeys.has(`${item.entity}:${item.id}`));
+      const acknowledged = new Set([...validAccepted, ...validConflicts.filter(item => item.serverRecord)].map(item => `${item.entity}:${item.id}`));
+      await commitRecordMutation(() => {
+        markAcceptedRecords(validAccepted, records);
+        markConflictRecords(validConflicts, records);
+      });
+      accepted += validAccepted.length;
+      conflicts += validConflicts.filter(item => item.serverRecord).length;
+      rejected += records.filter(item => !acknowledged.has(`${item.entity}:${item.id}`)).length;
+    }
+    // Earlier batches are durable even when a later batch fails or rejects items.
     clearAutoPushRetry();
-    const now = result.serverTime || new Date().toISOString();
+    const now = new Date().toISOString();
     saveSyncConfig({ lastPushAt: now, lastSyncAt: now });
-    state.syncStatus.lastResult = `已写入 ${result.accepted?.length || 0} 条，冲突 ${result.conflicts?.length || 0} 条`;
+    state.syncStatus.lastResult = `已写入 ${accepted} 条，冲突 ${conflicts} 条`;
     state.syncStatus.lastError = "";
-    await saveSnapshot();
+    if (rejected) throw new Error(`云端有 ${rejected} 条拒绝或未确认，已保留本地待重试`);
+  }
+
+  function toWireRecord(item) {
+    const wire = { ...item };
+    for (const key of ["syncState", "lastSyncedAt", "conflict", "localChangeId"]) delete wire[key];
+    return { ...wire, contractVersion: item.contractVersion || SHARED_CONTRACT_VERSION,
+      baseRevision: item.baseRevision ?? item.revision ?? 0, revision: item.revision || 1,
+      deviceId: item.deviceId || getDeviceId(), deletedAt: item.deletedAt || null };
   }
 
   async function runSyncTask(task, shouldRender = true) {
@@ -5718,22 +6112,28 @@
     }
     Object.assign(headers, options.headers || {});
     headers["X-Shenke-Device-Id"] = getDeviceId();
-    const response = await fetch(`${apiBase}${path}`, {
-      method: options.method || "POST",
-      headers,
-      body: options.body ? JSON.stringify(options.body) : undefined
-    });
-    const text = await response.text();
-    let payload = null;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), SYNC_REQUEST_TIMEOUT_MS);
     try {
-      payload = text ? JSON.parse(text) : {};
-    } catch (error) {
-      throw new Error(`云端返回非 JSON：${response.status}`);
+      const response = await fetch(`${apiBase}${path}`, {
+        method: options.method || "POST", headers, signal: controller.signal,
+        ...(options.job ? { cache: "no-store", redirect: "error" } : {}),
+        body: options.body ? JSON.stringify(options.body) : undefined
+      });
+      const text = await response.text();
+      let payload = null;
+      try {
+        payload = text ? JSON.parse(text) : {};
+      } catch (error) {
+        throw new Error(`云端返回非 JSON：${response.status}`);
+      }
+      if (!response.ok || (payload.ok === false && !(options.job && ["RUNNING", "FAILED"].includes(payload.state)))) {
+        throw new Error(payload.error || `请求失败：${response.status}`);
+      }
+      return payload;
+    } finally {
+      window.clearTimeout(timeout);
     }
-    if (!response.ok || payload.ok === false) {
-      throw new Error(payload.error || `请求失败：${response.status}`);
-    }
-    return payload;
   }
 
   function recordsArrayToBucket(records) {
@@ -5749,33 +6149,44 @@
     return bucket;
   }
 
-  function markAcceptedRecords(accepted) {
+  function recordOperationIdentity(record) {
+    return record.localChangeId || JSON.stringify({ data: record.data, deletedAt: record.deletedAt, revision: record.revision, updatedAt: record.updatedAt });
+  }
+
+  function markAcceptedRecords(accepted, sentRecords) {
     const now = new Date().toISOString();
+    const sent = new Map(sentRecords.map(item => [`${item.entity}:${item.id}`, item]));
     accepted.forEach((item) => {
       if (!item || !SHARED_ENTITIES.includes(item.entity)) return;
       const list = state.records[item.entity] || [];
       const record = list.find((entry) => entry.id === item.id);
-      if (!record) return;
-      record.revision = item.revision || record.revision;
-      record.updatedAt = item.updatedAt || record.updatedAt;
+      const original = sent.get(`${item.entity}:${item.id}`);
+      if (!record || !original || record.conflict || record.revision > (item.revision || 0)) return;
+      const isCurrent = recordOperationIdentity(record) === recordOperationIdentity(original);
+      record.revision = Math.max(item.revision || 0, record.revision);
+      record.baseRevision = record.revision;
       record.lastSyncedAt = item.updatedAt || now;
-      record.syncState = "clean";
-      record.conflict = null;
+      if (isCurrent) {
+        record.updatedAt = item.updatedAt || record.updatedAt;
+        record.syncState = "clean";
+        record.conflict = null;
+      }
     });
   }
 
-  function markConflictRecords(conflicts) {
+  function markConflictRecords(conflicts, sentRecords) {
+    const keys = new Set(sentRecords.map(item => `${item.entity}:${item.id}`));
     conflicts.forEach((item) => {
-      if (!item || !item.serverRecord || !SHARED_ENTITIES.includes(item.entity)) return;
+      if (!item || !item.serverRecord || !keys.has(`${item.entity}:${item.id}`) || !SHARED_ENTITIES.includes(item.entity)) return;
       const list = state.records[item.entity] || [];
       const record = list.find((entry) => entry.id === item.id);
       if (!record) return;
-      record.syncState = "conflict";
-      record.conflict = {
-        reason: item.reason || "server_revision_newer",
-        serverRecord: item.serverRecord,
-        happenedAt: new Date().toISOString()
-      };
+      if (record.conflict) {
+        Object.assign(record, updatePullConflict(record, item.serverRecord));
+      } else if (item.serverRecord.revision >= record.revision) {
+        Object.assign(record, buildPullConflict(record, item.serverRecord));
+        record.conflict.reason = item.reason || "server_revision_newer";
+      }
     });
   }
 
@@ -5783,7 +6194,9 @@
     const conflicts = getConflictRecords();
     if (!conflicts.length) return;
     if (!window.confirm(`使用云端版本替换 ${conflicts.length} 条冲突记录？`)) return;
-    conflicts.forEach((record) => {
+    await commitRecordMutation(() => conflicts.forEach((old) => {
+      const record = state.records[old.entity].find(item => item.id === old.id);
+      if (!record?.conflict || JSON.stringify(record.conflict) !== JSON.stringify(old.conflict)) return;
       const serverRecord = record.conflict?.serverRecord;
       const normalized = normalizeSharedEnvelope(record.entity, serverRecord);
       if (!normalized) return;
@@ -5794,11 +6207,9 @@
         .filter((item) => item.id !== normalized.id)
         .concat(normalized)
         .sort(compareSharedEnvelopes);
-    });
-    refreshLegacyCachesFromSharedRecords();
+    }));
     state.syncStatus.lastResult = "已使用云端版本处理冲突";
     state.syncStatus.lastError = "";
-    await saveSnapshot();
     render();
   }
 
@@ -5807,17 +6218,20 @@
     if (!conflicts.length) return;
     if (!window.confirm(`使用本地版本覆盖 ${conflicts.length} 条云端冲突记录？`)) return;
     const now = new Date().toISOString();
-    conflicts.forEach((record) => {
+    await commitRecordMutation(() => conflicts.forEach((old) => {
+      const record = state.records[old.entity].find(item => item.id === old.id);
+      if (!record?.conflict || JSON.stringify(record.conflict) !== JSON.stringify(old.conflict)) return;
       const serverRevision = toNullableNumber(record.conflict?.serverRecord?.revision);
-      if (serverRevision) record.revision = serverRevision;
+      const local = record.conflict.localRecord;
+      if (local) Object.assign(record, cloneJson(local));
+      if (serverRevision) record.revision = record.baseRevision = serverRevision;
       record.updatedAt = now;
       if (record.data) record.data.updatedAt = now;
       record.syncState = "dirty";
       record.conflict = null;
-    });
+    }));
     state.syncStatus.lastResult = "已标记本地版本覆盖，下一次写入云端生效";
     state.syncStatus.lastError = "";
-    await saveSnapshot();
     render();
   }
 
@@ -5849,6 +6263,13 @@
   }
 
   function getRecommendation(date, sourceWorkouts = state.workouts) {
+    const suggestion = date === todayISO() && coach?.currentReview(date)?.localSuggestion;
+    if (suggestion?.date === date && typeof suggestion.title === "string" && suggestion.title.trim()
+      && Object.hasOwn(SHARED_TO_LEGACY_TYPE, suggestion.trainingType) && !getEffectivePlanForDate(date) && !getWorkoutByDate(date)) {
+      return { type: toLegacyTrainingType(suggestion.trainingType), title: suggestion.title, coach: true,
+        label: "今日建议", sourceLabel: "身刻教练", minutes: Number.isFinite(suggestion.estimatedMinutes) ? suggestion.estimatedMinutes : null,
+        reasons: [String(suggestion.reason || "参考当天记录生成，按自己的状态调整。")] };
+    }
     if (!window.ShenkeRecommendationEngine) {
       return {
         type: "easyWalk",
@@ -5859,7 +6280,9 @@
         sourceLabel: "本地规则"
       };
     }
-    return window.ShenkeRecommendationEngine.getRecommendation(date, sourceWorkouts, state.bodyMetrics);
+    const records = sourceWorkouts === state.workouts
+      ? sourceWorkouts.filter(item => item.countsTowardTraining !== false && item.calendarVisible !== false) : sourceWorkouts;
+    return window.ShenkeRecommendationEngine.getRecommendation(date, records, state.bodyMetrics);
   }
 
   function getWindowWorkouts(date, days) {
@@ -5881,11 +6304,12 @@
   }
 
   function getMetricByDate(date) {
-    return state.bodyMetrics.find((item) => item.date === date) || null;
+    return state.bodyMetrics.filter(item => item.date === date).sort((a, b) =>
+      Number(b.context === "morning") - Number(a.context === "morning") || String(b.observedAt || b.createdAt || "").localeCompare(String(a.observedAt || a.createdAt || "")))[0] || null;
   }
 
   function getWorkoutsByDate(date) {
-    return state.workouts.filter((item) => item.date === date).sort((a, b) => {
+    return state.workouts.filter((item) => item.date === date && item.calendarVisible !== false).sort((a, b) => {
       const left = a.createdAt || a.updatedAt || "";
       const right = b.createdAt || b.updatedAt || "";
       return left.localeCompare(right);
@@ -6138,48 +6562,11 @@
   }
 
   function isTimerSessionCalendarVisible(session) {
-    const explicit = parseOptionalBoolean(
-      session?.calendarVisible
-      ?? session?.calendar_visible
-      ?? session?.includeInCalendar
-      ?? session?.include_in_calendar
-      ?? session?.showInCalendar
-      ?? session?.show_in_calendar
-    );
-    if (explicit !== null) return explicit;
-    const routine = getTimerSessionRoutineData(session);
-    const routineVisible = parseOptionalBoolean(
-      routine?.calendarVisible
-      ?? routine?.calendar_visible
-      ?? routine?.includeInCalendar
-      ?? routine?.include_in_calendar
-      ?? routine?.showInCalendar
-      ?? routine?.show_in_calendar
-    );
-    return routineVisible ?? true;
+    return session?.calendarVisible === true;
   }
 
   function timerSessionCountsTowardTraining(session) {
-    const explicit = parseOptionalBoolean(
-      session?.countsTowardTraining
-      ?? session?.counts_toward_training
-      ?? session?.trainingLogEligible
-      ?? session?.training_log_eligible
-      ?? session?.countsAsTraining
-      ?? session?.counts_as_training
-    );
-    if (explicit !== null) return explicit;
-    const routine = getTimerSessionRoutineData(session);
-    const routineValue = parseOptionalBoolean(
-      routine?.countsTowardTraining
-      ?? routine?.counts_toward_training
-      ?? routine?.trainingLogEligible
-      ?? routine?.training_log_eligible
-      ?? routine?.countsAsTraining
-      ?? routine?.counts_as_training
-    );
-    if (routineValue !== null) return routineValue;
-    return isTimerSessionCalendarVisible(session);
+    return session?.countsTowardTraining === true;
   }
 
   function dateWithinDays(date, endDate, days) {
@@ -6315,6 +6702,7 @@
   }
 
   function sharedFatigueToLegacy(value) {
+    if (toNullableNumber(value) === 0) return "low";
     return SHARED_FATIGUE_TO_LEGACY[clamp(Math.round(toNullableNumber(value) || 2), 1, 4)] || "normal";
   }
 

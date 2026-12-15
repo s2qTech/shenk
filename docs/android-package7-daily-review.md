@@ -1,5 +1,7 @@
 # Android Package 7: Daily AI Review
 
+> 2026-12-12 local development overlay. [Mobile coach](mobile-coach.md) adds a separate proposal path. For the new ECS build, the shared review policy asks for 80–180 Chinese characters of analysis when justified. The provider input is a bounded projection of the phone snapshot. The historical budget below applies to the default adapter. Configurable compatible endpoints omit DeepSeek-specific parameters. RC5 remains unchanged.
+
 > Current-status note (2026-11-05 handoff): historical package milestones and intermediate device notes below are retained as dated evidence. Phase 1 is now 9 / 9. The final 2026-09-20 acceptance completed four isolated Compose tests and forty data tests; see [reliability correction](reliability-correction-2026-09.md). It also added a bounded client status-wait failure with same-job-ID retry, so the older absolute statements that every retry requires server `FAILED` do not cover uncertain transport/status failures. The provider execution remains idempotent. For current rules and remaining unverified live-provider behavior, see [the handoff](agent-handoff-2026-11-05.md).
 
 Status: accepted on Xiaomi 14 on 2026-08-09; progress advanced to `8 / 9`.

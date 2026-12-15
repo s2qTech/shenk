@@ -13,7 +13,8 @@
     function normalizeApiBase(value) {
       const next = String(value || "").trim().replace(/\/+$/, "");
       if (!next) return "";
-      return next.endsWith("/api") ? next : `${next}/api`;
+      const normalized = next.endsWith("/api") ? next : `${next}/api`;
+      return ["https://shenke-cloud-db.sq-muyi.workers.dev/api", "https://101.201.80.155/api"].includes(normalized) ? "https://api.shenk.top/api" : normalized;
     }
 
     function normalizeTimerUrl(value) {

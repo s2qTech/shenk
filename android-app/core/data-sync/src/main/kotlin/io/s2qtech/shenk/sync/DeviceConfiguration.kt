@@ -30,7 +30,14 @@ data class AiProviderSettings(
     val baseUrl: String = DEFAULT_AI_BASE_URL,
     val model: String = DEFAULT_AI_MODEL,
 ) {
-    val configured: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
+    val configured: Boolean get() = if (provider == DEFAULT_AI_PROVIDER) {
+        baseUrl == DEFAULT_AI_BASE_URL && model == DEFAULT_AI_MODEL
+    } else provider == "openai_compatible" && model.matches(Regex("[a-zA-Z0-9._:/-]{1,160}")) &&
+        runCatching {
+            val uri = java.net.URI(baseUrl)
+            uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.port in setOf(-1, 443) &&
+                uri.query == null && uri.fragment == null && !baseUrl.endsWith("/") && baseUrl.length <= 256
+        }.getOrDefault(false)
 }
 
 const val DEFAULT_AI_PROVIDER = "deepseek"
@@ -80,12 +87,6 @@ class DevicePreferencesStore internal constructor(
         }
     }
 
-    suspend fun aiProviderSettings(): AiProviderSettings = AiProviderSettings()
-
-    suspend fun setAiProviderSettings(value: AiProviderSettings) {
-        require(value == AiProviderSettings()) { "phase 1 only supports the canonical DeepSeek V4.1 Flash provider" }
-    }
-
     internal val dataStore get() = preferencesStore
 }
 
@@ -93,6 +94,7 @@ enum class SecretName(val preferenceKey: String) {
     SHENK_TOKEN("secret_shenk_token"),
     TIMER_TOKEN("secret_timer_token"),
     AI_PROVIDER_KEY("secret_ai_provider_key"),
+    AI_PROVIDER_PROFILE("secret_ai_provider_profile_v1"),
 }
 
 interface SecretStore {

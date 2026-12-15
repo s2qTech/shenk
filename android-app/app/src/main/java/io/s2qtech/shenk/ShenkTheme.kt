@@ -16,11 +16,11 @@ import androidx.compose.ui.unit.sp
 internal val ShenkLightColors = lightColorScheme(
     primary = Color(0xFF2F674F),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDDEADF),
+    primaryContainer = Color(0xFFE9EFE1),
     onPrimaryContainer = Color(0xFF173F31),
     secondary = Color(0xFF52655B),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE9EEE8),
+    secondaryContainer = Color(0xFFE1E9D8),
     onSecondaryContainer = Color(0xFF263B30),
     tertiary = Color(0xFF8A6011),
     onTertiary = Color.White,
@@ -33,7 +33,7 @@ internal val ShenkLightColors = lightColorScheme(
     surfaceDim = Color(0xFFE4E0D8),
     surfaceBright = Color(0xFFFFFDF9),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF9F5ED),
+    surfaceContainerLow = Color(0xFFFCFBF7),
     surfaceVariant = Color(0xFFEDEFE9),
     onSurfaceVariant = Color(0xFF3E4D45),
     surfaceContainer = Color(0xFFF5F2EA),
@@ -91,14 +91,14 @@ private val ShenkTypography = Typography(
         letterSpacing = (-1.2).sp,
     ),
     headlineLarge = TextStyle(
-        fontSize = 36.sp,
-        lineHeight = 41.sp,
+        fontSize = 30.sp,
+        lineHeight = 39.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.7).sp,
     ),
     headlineMedium = TextStyle(fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold),
     headlineSmall = TextStyle(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
-    titleLarge = TextStyle(fontSize = 21.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium),
+    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
     titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
     titleSmall = TextStyle(fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 17.sp, lineHeight = 26.sp, fontWeight = FontWeight.Normal),
@@ -110,6 +110,7 @@ private val ShenkTypography = Typography(
 )
 
 private val ShenkShapes = Shapes(
+    extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(9.dp),
     small = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
     medium = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
     large = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),

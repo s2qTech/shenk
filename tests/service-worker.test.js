@@ -1,0 +1,129 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+function worker(options = {}) {
+  const handlers = {}, stores = new Map();
+  let network = 0, skipped = false;
+  const base = "https://fixture.invalid/shenk/";
+  const key = value => new URL(typeof value === "string" ? value : value.url, base).href;
+  const caches = {
+    keys: async () => [...stores.keys()],
+    delete: async name => stores.delete(name),
+    open: async name => {
+      if (!stores.has(name)) stores.set(name, new Map());
+      const entries = stores.get(name);
+      return { put: async (request, response) => entries.set(key(request), response.clone()), match: async request => entries.get(key(request))?.clone() };
+    }
+  };
+  const context = vm.createContext({
+    URL, Request, Response, caches,
+    self: { location: { href: `${base}sw.js` }, addEventListener: (name, handler) => { handlers[name] = handler; },
+      skipWaiting: () => { skipped = true; }, clients: { claim: async () => {} } },
+    fetch: async request => {
+      network++;
+      if (options.fetch) return options.fetch(request);
+      const html = request.url === base || request.url.endsWith("index.html");
+      return new Response("synthetic static resource", { headers: { "Content-Type": html ? "text/html" : "text/plain", "Cache-Control": "public, max-age=600" } });
+    }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../sw.js"), "utf8") + "\nglobalThis.names = { CACHE_NAME, CACHE_PREFIX, STATIC_PATHS };", context);
+  return { ...context.names, stores, caches, base, network: () => network, skipped: () => skipped,
+    async lifecycle(name) { let task; handlers[name]({ waitUntil: value => { task = value; } }); await task; },
+    request(request) { let task; handlers.fetch({ request, respondWith: value => { task = value; } }); return task; }
+  };
+}
+
+test("precache exactly matches all versioned scripts and CSS requested by HTML", async () => {
+  const sw = worker();
+  const html = fs.readFileSync(path.join(__dirname, "../index.html"), "utf8");
+  for (const match of html.matchAll(/(?:src|href)="(\.\/src\/[^\"]+)"/g)) assert(sw.STATIC_PATHS.includes(match[1]), match[1]);
+  await sw.lifecycle("install");
+  assert.equal(sw.skipped(), false, "an update must not interrupt old controlled pages");
+  assert.equal(sw.stores.get(sw.CACHE_NAME).size, sw.STATIC_PATHS.length);
+  const before = sw.network();
+  await sw.request(new Request(`${sw.base}src/styles.css?v=20260713-2`));
+  assert.equal(sw.network(), before, "first installed stylesheet must already be cached");
+});
+
+test("the ECS static candidate serves the full precache without exposing private or development files", async () => {
+  const { webManifest } = await import("../server/ops/prepare-u2-web.mjs");
+  const manifest = webManifest();
+  const expected = worker().STATIC_PATHS.filter(name => name !== "./").map(name => name.split("?")[0].slice(2));
+  assert.deepEqual(manifest.files.map(file => file.path), [...expected, "sw.js", "assets/icons/feather/LICENSE"].sort());
+  const nginx = fs.readFileSync(path.join(__dirname, "../server/ops/nginx-web.conf.template"), "utf8");
+  const routes = [...nginx.matchAll(/location (=|~) (\S+) \{[^\n]*try_files/g)].map(([, kind, route]) =>
+    kind === "=" ? name => name === route : name => new RegExp(route).test(name));
+  for (const file of manifest.files) {
+    assert.match(file.sha256, /^[0-9a-f]{64}$/);
+    assert(routes.some(match => match("/" + file.path)), file.path);
+  }
+  for (const name of ["/.env", "/manifest.json", "/assets/icons/feather/README.md", "/assets/icons/feather/untrusted.js", "/server/src/main.ts"]) {
+    assert(!routes.some(match => match(name)), name);
+  }
+  assert.match(nginx, /location \/ \{ return 404; \}/);
+});
+
+test("activation deletes only old versions of this application's scoped cache", async () => {
+  const sw = worker();
+  await sw.caches.open(`${sw.CACHE_PREFIX}old`);
+  await sw.caches.open("timer-app-cache");
+  await sw.caches.open("shenke-static:%2Fother-app%2F:old");
+  await sw.caches.open("shenke-static-legacy-unscoped");
+  await sw.lifecycle("install");
+  await sw.lifecycle("activate");
+  assert.equal(sw.stores.has(`${sw.CACHE_PREFIX}old`), false);
+  for (const name of ["timer-app-cache", "shenke-static:%2Fother-app%2F:old", "shenke-static-legacy-unscoped"]) assert(sw.stores.has(name));
+});
+
+test("API, authenticated, no-store, POST and unknown requests bypass the cache", () => {
+  const sw = worker();
+  const requests = [
+    new Request(`${sw.base}api/health`), new Request(`${sw.base}api/ai/daily-review-jobs/fixture`),
+    new Request(`${sw.base}index.html`, { headers: { Authorization: "synthetic-fixture" } }),
+    new Request(`${sw.base}index.html`, { cache: "no-store" }),
+    new Request(`${sw.base}index.html`, { method: "POST" }), new Request(`${sw.base}unknown.json`),
+    new Request("https://fixture.invalid/other-app/index.html")
+  ];
+  for (const request of requests) assert.equal(sw.request(request), undefined);
+  assert.equal(sw.network(), 0);
+});
+
+test("private and no-store static responses cannot install an offline shell", async () => {
+  for (const control of ["private", "no-store"]) {
+    const sw = worker({ fetch: async () => new Response("synthetic", { headers: { "Cache-Control": control } }) });
+    await assert.rejects(sw.lifecycle("install"), /incomplete/);
+    assert.equal(sw.stores.has(sw.CACHE_NAME), false);
+  }
+});
+
+test("failed static installation preserves old application and unrelated caches", async () => {
+  const sw = worker({ fetch: async () => new Response("failure", { status: 503 }) });
+  await sw.caches.open(`${sw.CACHE_PREFIX}previous`);
+  await sw.caches.open("other-app");
+  await assert.rejects(sw.lifecycle("install"));
+  assert(sw.stores.has(`${sw.CACHE_PREFIX}previous`));
+  assert(sw.stores.has("other-app"));
+  assert.equal(sw.stores.has(sw.CACHE_NAME), false);
+});
+
+test("a complete release serves its matched offline HTML without fetching a different release", async () => {
+  const sw = worker();
+  await sw.lifecycle("install");
+  const before = sw.network();
+  const result = await sw.request(new Request(`${sw.base}index.html`));
+  assert.equal(result.headers.get("Content-Type"), "text/html");
+  assert.equal(sw.network(), before);
+});
+
+test("failed or non-HTML document responses are never saved as the offline document", async () => {
+  for (const result of [new Response("failure", { status: 500 }), new Response("{}", { headers: { "Content-Type": "application/json" } })]) {
+    const sw = worker({ fetch: async () => result.clone() });
+    await sw.request(new Request(`${sw.base}index.html`));
+    const cache = await sw.caches.open(sw.CACHE_NAME);
+    assert.equal(await cache.match(`${sw.base}index.html`), undefined);
+  }
+});

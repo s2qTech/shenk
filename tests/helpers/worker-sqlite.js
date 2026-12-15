@@ -3,14 +3,14 @@ const vm = require("node:vm");
 const { DatabaseSync } = require("node:sqlite");
 const crypto = require("node:crypto").webcrypto;
 
-function loadRecordWorker() {
+function loadRecordWorker(fetchImpl = fetch) {
   const source = fs.readFileSync(require.resolve("../../cloudflare/worker.js"), "utf8")
     .replace('import { WorkflowEntrypoint } from "cloudflare:workers";', "class WorkflowEntrypoint {}")
     .replace("export default {", "globalThis.worker = {")
     .replace("export class DailyReviewWorkflow", "class DailyReviewWorkflow");
-  const context = vm.createContext({ crypto, URL, Request, Response, Headers, TextEncoder, TextDecoder, btoa, atob });
+  const context = vm.createContext({ crypto, URL, Request, Response, Headers, TextEncoder, TextDecoder, btoa, atob, fetch: fetchImpl, AbortController, setTimeout, clearTimeout });
   vm.runInContext(source + "\nglobalThis.records = { queryRecords, upsertRecords };", context);
-  return context.records;
+  return { ...context.records, fetch: context.worker.fetch };
 }
 
 function recordDatabase() {

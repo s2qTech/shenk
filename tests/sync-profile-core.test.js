@@ -37,6 +37,9 @@ async function run() {
 
   assert.equal(core.normalizeApiBase("https://example.test/"), "https://example.test/api");
   assert.equal(core.normalizeApiBase("https://example.test/api/"), "https://example.test/api");
+  assert.equal(core.normalizeApiBase("https://shenke-cloud-db.sq-muyi.workers.dev/"), "https://api.shenk.top/api");
+  assert.equal(core.normalizeApiBase("https://101.201.80.155/api/"), "https://api.shenk.top/api");
+  assert.equal(core.normalizeApiBase("https://other.workers.dev/api"), "https://other.workers.dev/api");
   assert.equal(core.normalizeTimerUrl(""), "https://timer.example.test/");
   assert.throws(() => core.assertAccessKey("short"));
 
