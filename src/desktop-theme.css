@@ -1,4 +1,4 @@
-/* Full viewport. The task and the coach share the native ivory / pine palette. */
+/* The task fills the available space beside the coach. */
 :root {
   --bg: #fcfbfa;
   --surface: #ffffff;
@@ -53,16 +53,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .skip-link:focus { top: 10px; }
 .workspace-main { height: 100%; padding: clamp(22px, 2.5vw, 48px); display: block; container-type: inline-size; }
 @media (min-width: 901px) {
-  .workspace:has(.coach-panel) { grid-template-columns: var(--rail) minmax(0, 52fr) minmax(0, 48fr); }
-  .workspace:has(.plan-page) { grid-template-columns: var(--rail) minmax(340px, 2fr) minmax(0, 3fr); }
-  .workspace.coach-full:has(.coach-panel) { grid-template-columns: var(--rail) minmax(0, 1fr); }
   .side-nav { flex-direction: column; height: 100%; align-items: center; }
   .side-tabs, .side-bottom { display: grid; width: 100%; }
   .workspace-main { overflow: auto; }
   .data-page .data-grid-layout { grid-template-columns: minmax(0,1fr); }
 }
 .coach-full .workspace-main, .back-to-coach, .today-talk { display: none; }
-.today-page { max-width: 900px; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(16px, 2.6vh, 32px); }
+.today-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(16px, 2.6vh, 32px); }
 .today-heading, .today-heading > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; }
 .today-heading { justify-content: space-between; }
 .today-heading h1 { margin: 0; font-size: clamp(27px,2vw,34px); line-height: 1.4; }
@@ -283,8 +280,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (min-width: 901px) {
   .app-shell .workspace { --bar: clamp(68px, 9vh, 92px); grid-template: var(--bar) minmax(0,1fr) / minmax(0,1fr); }
   .app-shell .workspace:has(.coach-panel):not(.timer-expanded,.coach-full) {
-    grid-template-columns: minmax(0,53fr) minmax(0,47fr);
+    grid-template-columns: minmax(0,1fr) clamp(340px,32%,600px);
   }
+  .workspace:not(.coach-full) .coach-panel { --pad: clamp(18px,1.8vw,36px); }
   .app-shell .workspace:is(.coach-full,.timer-expanded):has(.coach-panel) { grid-template-columns: minmax(0,1fr); }
   .app-shell .workspace.coach-full { grid-template-rows: var(--bar) minmax(0,1fr); }
   .workspace .side-nav {
@@ -327,6 +325,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .today-guidance .guidance-duration { display: inline-flex; }
 .today-page button.today-record { border: 0; margin-top: 16px; background: #ff804b; color: #241a15; min-height: 44px; }
 .today-record .ui-icon { filter: none; }
+@container (min-width: 740px) {
+  .today-page .today-guidance { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:22px; padding-block:26px; padding-right:30px; }
+  .today-guidance > :not(.today-record,.readiness-orb) { grid-column:1; }
+  .today-guidance .readiness-orb { top:50%; transform:translateY(-50%); }
+  .today-guidance button.today-record { grid-area:1 / 2 / 6 / 3; margin-top:0; align-self:center; }
+}
 .today-hero .primary,button.primary { background-color: #252123; }
 .coach-top > img { background: white; padding: 6px; box-shadow: 0 1px 7px #231a1614; border-radius: 50%; }
 .coach-log .coach-greeting { margin: 0; }
@@ -345,7 +349,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .today-heading .page-status span { display: none; }
 }
 
-.training-home { max-width: 860px; margin-inline: auto; }
+.training-home { min-width: 0; }
 .training-home h2 { margin-block: 16px; font-size: 22px; }
 .training-current { background: linear-gradient(115deg,#fff1e6,#fff8f2); border-radius: 24px; padding: clamp(18px,4cqi,32px); margin-bottom: 28px; }
 .training-current small,.training-home p,.training-home article button span { color: var(--muted); font-size: 14px; }

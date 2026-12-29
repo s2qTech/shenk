@@ -9,7 +9,6 @@
   const SYNC_CONFIG_KEY = "training-assistant-v2:sync-config";
   const SYNC_PROFILE_KDF_ITERATIONS = 210000;
   const DEFAULT_CLOUD_API_BASE = "https://api.shenk.top/api";
-  const DEFAULT_TIMER_URL = "https://s2qtech.github.io/home-training-timer/";
   const SHARED_SCHEMA_VERSION = "2026-06-19-001";
   const SHARED_CONTRACT_VERSION = "1.0";
   const PLAN_PATCH_CONTRACT_VERSION = "2.0";
@@ -20,7 +19,6 @@
   const SYNC_REQUEST_TIMEOUT_MS = 30000;
   const SyncProfile = window.ShenkeSyncProfileCore?.create({
     defaultApiBase: DEFAULT_CLOUD_API_BASE,
-    defaultTimerUrl: DEFAULT_TIMER_URL,
     iterations: SYNC_PROFILE_KDF_ITERATIONS,
     crypto: window.crypto
   });
@@ -28,6 +26,7 @@
   if (!SyncProfile) {
     throw new Error("ShenkeSyncProfileCore is required before app.js");
   }
+  const DEFAULT_TIMER_URL = SyncProfile.normalizeTimerUrl("");
   const SnapshotStorage = window.ShenkeSnapshotStorage?.create({
     window,
     dbName: DB_NAME,
@@ -323,7 +322,7 @@
     storageMode: "载入中",
     selectedDate: todayISO(),
     visibleMonth: todayISO().slice(0, 7),
-    activeTab: "today",
+    activeTab: window.location?.hash === "#sync" ? "settings" : "today",
     todayMetric: "weightKg",
     coachFocus: false,
     coachDetails: false,
@@ -470,6 +469,9 @@
       if (data.type === "shenke.timer.state") {
         frame.dataset.phase = ["preview", "running", "paused", "finished"].includes(data.payload?.phase) ? data.payload.phase : "";
         if (frame.dataset.phase !== "finished") delete frame.dataset.received;
+      } else if (data.type === "shenke.timer.syncSettings" && event.origin === window.location.origin && frame.dataset.phase === "preview") {
+        state.settingsSection = "cloud";
+        app.querySelector(".side-tab[data-tab=settings]")?.click();
       } else if (data.type === "shenke.timer.demonstrate" && typeof id === "string" && moves?.names([id]).length) {
         moves.show(id, frame);
       } else if (data.type === "shenke.timer.record" && id && frame.dataset.received === id &&
@@ -3542,7 +3544,7 @@
             </label>
             <label>
               <span>计时器地址</span>
-              <input type="url" name="timerUrl" placeholder="https://s2qtech.github.io/home-training-timer/" value="${escapeHtml(timerUrl)}">
+              <input type="url" name="timerUrl" placeholder="${DEFAULT_TIMER_URL}" value="${escapeHtml(timerUrl)}">
             </label>
             <label>
               <span>身刻访问密钥</span>

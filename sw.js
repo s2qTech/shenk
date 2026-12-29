@@ -2,21 +2,21 @@
 
 const BASE_URL = new URL("./", self.location.href);
 const CACHE_PREFIX = `shenke-static:${encodeURIComponent(BASE_URL.pathname)}:`;
-const CACHE_NAME = `${CACHE_PREFIX}2026-12-29-u18-refresh`;
+const CACHE_NAME = `${CACHE_PREFIX}2026-12-29-u19`;
 const STATIC_PATHS = [
   "./", "./index.html", "./src/styles.css?v=20260713-2",
   "./src/recommendation-engine.js?v=20261106-w2",
   "./src/entity-store.js?v=20261106-w1",
   "./src/snapshot-storage.js?v=20260713-1",
-  "./src/sync-profile-core.js?v=20261212-coach",
+  "./src/sync-profile-core.js?v=20261229-u19",
   "./assets/motion/renderer.js?v=20261227-u4",
   "./assets/motion/catalog.json?v=20261227-u10",
   "./src/movements.js?v=20261228-u18",
   "./src/movements.css?v=20261228-u18",
   "./src/coach.css?v=20261227-u12",
   "./src/coach.js?v=20261227-u14",
-  "./src/app.js?v=20261228-u18",
-  "./src/desktop-theme.css?v=20261228-u18",
+  "./src/app.js?v=20261229-u19",
+  "./src/desktop-theme.css?v=20261229-u19",
   "./assets/coach/deepseek.svg", "./assets/coach/openai.svg", "./assets/coach/LICENSE.txt",
   ...["home", "calendar", "activity", "clipboard", "bar-chart-2", "settings", "sunrise", "sliders", "layers", "moon", "zap", "battery", "check-circle", "edit-2", "arrow-right", "clock", "smartphone", "refresh-cw", "list", "info"].map(name => `./assets/icons/feather/${name}.svg`),
   "./brand-assets/shinke-logo-horizontal-dark.png",
@@ -28,12 +28,13 @@ const STATIC_PATHS = [
 ];
 const STATIC_URLS = new Set(STATIC_PATHS.map(relative => new URL(relative, BASE_URL).href));
 const INDEX_URL = new URL("./index.html", BASE_URL).href;
-const DIRECT_ENTRY = new URL("./?v=rc8", BASE_URL).href;
-const RC6 = CACHE_PREFIX + "2026-12-12-u2";
-const RC8 = CACHE_PREFIX + "2026-12-28-u18";
-// Only these public URLs differ for a still-open RC6 document. Never carry
+const DIRECT_ENTRIES = new Set(["./?v=rc8", "./?v=u19"].map(path => new URL(path, BASE_URL).href));
+const PREDECESSORS = new Set(["2026-12-12-u2", "2026-12-28-u18", "2026-12-29-u18-refresh"].map(version => CACHE_PREFIX + version));
+// Only these public URLs differ for still-open RC6/RC8 documents. Never carry
 // forward old HTML, arbitrary requests or data from the independent timer.
-const RC6_ASSETS = new Set([
+const LEGACY_ASSETS = new Set([
+  "./src/app.js?v=20261228-u18", "./src/desktop-theme.css?v=20261228-u18",
+  "./src/sync-profile-core.js?v=20261212-coach",
   "./src/coach.css?v=20261212-u2", "./src/coach.js?v=20261212-u2",
   "./src/app.js?v=20261212-u2", "./src/desktop-theme.css?v=20261203-u1",
   "./assets/illustrations/today-walk.png"
@@ -50,16 +51,16 @@ async function prepareUpgrade(cache) {
   const previous = (await caches.keys()).filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME);
   // RC6 may be active with RC8 installed but waiting for all tabs to close.
   // Keep the normal wait-for-close policy for an unverified predecessor.
-  if (!previous.length || !previous.every(key => key === RC6 || key === RC8)) return false;
+  if (!previous.length || !previous.every(key => PREDECESSORS.has(key))) return false;
   for (const url of [BASE_URL.href, INDEX_URL]) {
     const html = await (await cache.match(url)).text();
     for (const path of STATIC_PATHS) {
       if (path.startsWith("./src/") && !html.includes(`"${path}"`)) throw new Error("Mismatched offline document");
     }
   }
-  if (previous.includes(RC6)) {
-    const old = await caches.open(RC6);
-    for (const url of RC6_ASSETS) {
+  for (const key of previous) {
+    const old = await caches.open(key);
+    for (const url of LEGACY_ASSETS) {
       const response = await old.match(url);
       if (response && canCache(response)) await cache.put(url, response);
     }
@@ -99,9 +100,9 @@ self.addEventListener("activate", event => {
 self.addEventListener("fetch", event => {
   let request = event.request;
   if (request.method !== "GET" || request.headers.has("Authorization") || request.headers.has("X-Shenke-Profile-Key") || request.cache === "no-store") return;
-  if (request.mode === "navigate" && request.url === DIRECT_ENTRY) request = new Request(INDEX_URL);
+  if (request.mode === "navigate" && DIRECT_ENTRIES.has(request.url)) request = new Request(INDEX_URL);
   const url = new URL(request.url);
-  if (RC6_ASSETS.has(url.href)) {
+  if (LEGACY_ASSETS.has(url.href)) {
     event.respondWith(caches.open(CACHE_NAME).then(async cache => (await cache.match(request)) || fetch(request)));
     return;
   }

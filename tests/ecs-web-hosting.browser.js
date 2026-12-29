@@ -12,7 +12,7 @@ const { connect, until } = require("./web-save-sync.browser.js");
 async function checkCoachLayout(page) {
   const size = (width, height) => page.call("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor:1, mobile:false});
   const click = selector => page.eval(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  for (const [width, height] of [[2545, 1400], [1697, 933], [1366, 768]]) {
+  for (const [width, height] of [[2545, 1400], [1697, 933], [901, 680], [1024, 768], [1440, 900], [1366, 768]]) {
     await size(width, height);
     const edges = await page.eval(`(() => {
       const box = document.querySelector(".workspace").getBoundingClientRect();
@@ -24,6 +24,8 @@ async function checkCoachLayout(page) {
         nav.width > nav.height, coach.offsetLeft + coach.offsetWidth, coach.contains(lastPixel)];
     })()`);
     assert.deepEqual(edges, [0, 0, 0, 0, true, width, true], "top navigation and edge-to-edge workspace " + width);
+    const sidebar = await page.eval('document.querySelector(".coach-panel").offsetWidth');
+    assert.equal(sidebar, Math.round(Math.max(340, Math.min(600, width * 0.32))), "bounded coach width " + width);
   }
   const input = "[data-conversation] textarea";
   await page.eval(`(() => {
@@ -41,7 +43,7 @@ async function checkCoachLayout(page) {
         count:document.querySelectorAll("${input}").length, value:element.value,
         visible:element.getBoundingClientRect().bottom <= innerHeight && element.clientHeight > 0};
     })()`);
-    assert(layout.x >= layout.right - 1 && layout.width >= 1366 * 0.42 && layout.height === 768, tab);
+    assert(Math.abs(layout.x - layout.right) < 1 && Math.abs(layout.width - 1366 * 0.32) < 1 && layout.height === 768, tab);
     assert.equal(layout.count, 1);
     assert(layout.visible);
     assert.equal(layout.value, "周末改到上午");
@@ -128,9 +130,9 @@ async function main() {
       const original = {apiBase:'https://shenke-cloud-db.sq-muyi.workers.dev/api',token:'synthetic-web-token',timerToken:'synthetic-timer-token',timerUrl:'https://s2qtech.github.io/home-training-timer/'};
       const envelope = await core.encrypt(original,code);
       const migrated = await core.decrypt(envelope,code);
-      return {api:migrated.apiBase,previousIp:core.normalizeApiBase('https://101.201.80.155/api/'),tokensPreserved:migrated.token===original.token&&migrated.timerToken===original.timerToken,timerPreserved:migrated.timerUrl===original.timerUrl,custom:core.normalizeApiBase('https://custom.example/api/')};
+      return {api:migrated.apiBase,previousIp:core.normalizeApiBase('https://101.201.80.155/api/'),tokensPreserved:migrated.token===original.token&&migrated.timerToken===original.timerToken,timer:migrated.timerUrl,customTimer:core.normalizeTimerUrl("https://custom.example/time/"),custom:core.normalizeApiBase('https://custom.example/api/')};
     })()`);
-    assert.deepEqual(config, { api: "https://api.shenk.top/api", previousIp: "https://api.shenk.top/api", tokensPreserved: true, timerPreserved: true, custom: "https://custom.example/api" });
+    assert.deepEqual(config, { api: "https://api.shenk.top/api", previousIp: "https://api.shenk.top/api", tokensPreserved: true, timer: "https://web.shenk.top/timer/", customTimer: "https://custom.example/time/", custom: "https://custom.example/api" });
     console.log("PASS encrypted legacy profile migration and custom endpoint preservation");
     if (publicMode) {
       const health = await page.eval("fetch('https://api.shenk.top/api/health').then(r => r.json()).then(r => r.ok)");

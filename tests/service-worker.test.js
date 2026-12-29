@@ -179,6 +179,36 @@ test("only a verified predecessor can be replaced early", async () => {
   }
 });
 
+test("the RC8 refresh upgrades without replacing the timer cache or serving stale navigation", async () => {
+  const sw = upgrade();
+  const old = await sw.caches.open(sw.CACHE_PREFIX + "2026-12-29-u18-refresh");
+  await old.put(sw.base, new Response("previous page"));
+  await old.put(sw.base + "src/app.js?v=20261228-u18", new Response("previous app"));
+  const timer = await sw.caches.open("home-strength-timer-v38-ecs");
+  await timer.put(sw.base + "timer/index.html", new Response("independent timer"));
+  await sw.lifecycle("install");
+  assert(sw.skipped());
+  await sw.lifecycle("activate");
+  const before = sw.network();
+  const direct = { mode: "navigate", method: "GET", headers: new Headers(), url: sw.base + "?v=u19" };
+  assert.match(await (await sw.request(direct)).text(), /src\/app\.js\?v=20261229-u19/);
+  assert.equal(await (await sw.request(new Request(sw.base + "src/app.js?v=20261228-u18"))).text(), "previous app");
+  for (const path of ["timer/", "timer/?routineId=example", "timer/sw.js", "timer/timer.css", "timer/timer-voice/test.mp3"]) {
+    assert.equal(sw.request({ ...direct, url: sw.base + path }), undefined);
+  }
+  assert.equal(await (await (await sw.caches.open("home-strength-timer-v38-ecs")).match("timer/index.html")).text(), "independent timer");
+  assert.equal(sw.network(), before);
+});
+
+test("the ECS timer exposes only the independent static bundle", () => {
+  const conf = fs.readFileSync(path.join(__dirname, "../server/ops/nginx-web.conf.template"), "utf8");
+  const routes = [...conf.matchAll(/location ~ (\^\/timer\/\S+) \{/g)].map(([, route]) => new RegExp(route));
+  assert.match(conf, /location = \/timer \{ return 308 \/timer\/\$is_args\$args;/);
+  const visible = name => routes.some(re => re.test("/timer/" + name));
+  for (const name of ["", "index.html","sw.js","timer.css","timer-icon.svg","manifest.webmanifest","timer-voice/guide_wallpush.mp3","renderer.js","timer-execution-core.js","timer-session-core.js","timer-preview-core.js","timer-motion.js","timer-guidance.js","voice-pack.js"]) assert(visible(name), name);
+  for (const name of [".git/HEAD", "AGENTS.md","tests/runner.js","contracts/v1/contract.schema.json","secret.js","timer-voice/config.js","timer-voice/../main.mp3"]) assert(!visible(name), name);
+});
+
 test("failed or mixed upgrades preserve the old offline page and never take over", async () => {
   for (const options of [{ fail: "/assets/coach/openai.svg" }, { html: "<html>stale shell</html>" }]) {
     const sw = upgrade(options);

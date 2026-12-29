@@ -41,6 +41,12 @@ async function run() {
   assert.equal(core.normalizeApiBase("https://101.201.80.155/api/"), "https://api.shenk.top/api");
   assert.equal(core.normalizeApiBase("https://other.workers.dev/api"), "https://other.workers.dev/api");
   assert.equal(core.normalizeTimerUrl(""), "https://timer.example.test/");
+  for (const path of ["", "/", "/index.html"]) {
+    assert.equal(core.normalizeTimerUrl("https://s2qTech.github.io/home-training-timer" + path), "https://timer.example.test/");
+  }
+  for (const custom of ["https://s2qtech.github.io/other/", "https://s2qtech.github.io/home-training-timer/?preset=long", "https://example.com/home-training-timer/"]) {
+    assert.equal(core.normalizeTimerUrl(custom), custom);
+  }
   assert.throws(() => core.assertAccessKey("short"));
 
   const transferCode = core.generateAccessKey();

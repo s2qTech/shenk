@@ -7,7 +7,7 @@
   function create(options = {}) {
     const cryptoApi = options.crypto || global.crypto;
     const defaultApiBase = String(options.defaultApiBase || "");
-    const defaultTimerUrl = String(options.defaultTimerUrl || "");
+    const defaultTimerUrl = String(options.defaultTimerUrl || "https://web.shenk.top/timer/");
     const iterations = Number(options.iterations || 210000);
 
     function normalizeApiBase(value) {
@@ -18,7 +18,11 @@
     }
 
     function normalizeTimerUrl(value) {
-      return String(value || "").trim() || defaultTimerUrl;
+      const next = String(value || "").trim();
+      // Only migrate the former product default. Preserve custom deployments,
+      // including other projects on the same host and parameterized URLs.
+      if (!next || /^https:\/\/s2qtech\.github\.io\/home-training-timer(?:\/(?:index\.html)?)?$/i.test(next)) return defaultTimerUrl;
+      return next;
     }
 
     function normalizeProfileId(value) {

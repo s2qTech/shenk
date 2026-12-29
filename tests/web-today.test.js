@@ -118,8 +118,9 @@ test("all new UI assets are local and included in the offline allowlist", () => 
     assert(sw.includes(`"${icon}"`), icon);
   }
   const page = fs.readFileSync(path.join(root, "index.html"), "utf8");
-  for (const asset of ["desktop-theme.css","app.js","movements.js","movements.css"]) {
-    const version = `"./src/${asset}?v=20261228-u18"`;
+  for (const asset of ["desktop-theme.css","app.js","sync-profile-core.js","movements.js","movements.css"]) {
+    const revision = asset.startsWith("movements.") ? "20261228-u18" : "20261229-u19";
+    const version = `"./src/${asset}?v=${revision}"`;
     assert(page.includes(version) && sw.includes(version), asset + " must share its offline revision");
   }
   for (const asset of ["assets/coach/deepseek.svg", "assets/coach/openai.svg", "assets/motion/renderer.js", "assets/motion/catalog.json", "src/movements.js", "src/movements.css"]) {

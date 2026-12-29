@@ -1,6 +1,14 @@
 {
   "schema": "shenk_project_guardrails/v1",
   "updatedAt": "2026-12-29",
+  "webTimerDelivery": {
+    "package": "U19",
+    "origin": "https://web.shenk.top",
+    "timer": "https://web.shenk.top/timer/",
+    "independentRepository": true,
+    "productionDeploymentAuthorized": true,
+    "record": "docs/u19-web-timer.md"
+  },
   "unifiedUiDelivery": {
     "package": "U18",
     "scope": "extend_approved_web_and_native_ui_including_coach",
