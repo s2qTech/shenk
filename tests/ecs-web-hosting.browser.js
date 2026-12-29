@@ -12,7 +12,19 @@ const { connect, until } = require("./web-save-sync.browser.js");
 async function checkCoachLayout(page) {
   const size = (width, height) => page.call("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor:1, mobile:false});
   const click = selector => page.eval(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  await size(1366, 768);
+  for (const [width, height] of [[2545, 1400], [1697, 933], [1366, 768]]) {
+    await size(width, height);
+    const edges = await page.eval(`(() => {
+      const box = document.querySelector(".workspace").getBoundingClientRect();
+      const nav = document.querySelector(".side-nav").getBoundingClientRect();
+      // The browser rounds hit-test coordinates. Use the last in-bounds pixel.
+      const coach = document.querySelector(".coach-panel");
+      const lastPixel = document.elementFromPoint(innerWidth - 1, innerHeight / 2);
+      return [box.left, box.top, innerWidth - box.right, innerHeight - box.bottom,
+        nav.width > nav.height, coach.offsetLeft + coach.offsetWidth, coach.contains(lastPixel)];
+    })()`);
+    assert.deepEqual(edges, [0, 0, 0, 0, true, width, true], "top navigation and edge-to-edge workspace " + width);
+  }
   const input = "[data-conversation] textarea";
   await page.eval(`(() => {
     const element = document.querySelector("${input}");

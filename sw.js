@@ -2,7 +2,7 @@
 
 const BASE_URL = new URL("./", self.location.href);
 const CACHE_PREFIX = `shenke-static:${encodeURIComponent(BASE_URL.pathname)}:`;
-const CACHE_NAME = `${CACHE_PREFIX}2026-12-28-u18`;
+const CACHE_NAME = `${CACHE_PREFIX}2026-12-29-u18-refresh`;
 const STATIC_PATHS = [
   "./", "./index.html", "./src/styles.css?v=20260713-2",
   "./src/recommendation-engine.js?v=20261106-w2",
@@ -28,11 +28,43 @@ const STATIC_PATHS = [
 ];
 const STATIC_URLS = new Set(STATIC_PATHS.map(relative => new URL(relative, BASE_URL).href));
 const INDEX_URL = new URL("./index.html", BASE_URL).href;
+const DIRECT_ENTRY = new URL("./?v=rc8", BASE_URL).href;
+const RC6 = CACHE_PREFIX + "2026-12-12-u2";
+const RC8 = CACHE_PREFIX + "2026-12-28-u18";
+// Only these public URLs differ for a still-open RC6 document. Never carry
+// forward old HTML, arbitrary requests or data from the independent timer.
+const RC6_ASSETS = new Set([
+  "./src/coach.css?v=20261212-u2", "./src/coach.js?v=20261212-u2",
+  "./src/app.js?v=20261212-u2", "./src/desktop-theme.css?v=20261203-u1",
+  "./assets/illustrations/today-walk.png"
+].map(path => new URL(path, BASE_URL).href));
 
 function canCache(response) {
   return response.ok && !response.redirected && response.type !== "opaque"
     && !/\b(?:no-store|private)\b/i.test(response.headers.get("Cache-Control") || "")
     && response.headers.get("Vary") !== "*";
+}
+
+async function prepareUpgrade(cache) {
+  if (!self.registration?.active) return false;
+  const previous = (await caches.keys()).filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME);
+  // RC6 may be active with RC8 installed but waiting for all tabs to close.
+  // Keep the normal wait-for-close policy for an unverified predecessor.
+  if (!previous.length || !previous.every(key => key === RC6 || key === RC8)) return false;
+  for (const url of [BASE_URL.href, INDEX_URL]) {
+    const html = await (await cache.match(url)).text();
+    for (const path of STATIC_PATHS) {
+      if (path.startsWith("./src/") && !html.includes(`"${path}"`)) throw new Error("Mismatched offline document");
+    }
+  }
+  if (previous.includes(RC6)) {
+    const old = await caches.open(RC6);
+    for (const url of RC6_ASSETS) {
+      const response = await old.match(url);
+      if (response && canCache(response)) await cache.put(url, response);
+    }
+  }
+  return true;
 }
 
 self.addEventListener("install", event => {
@@ -46,12 +78,13 @@ self.addEventListener("install", event => {
         if ((request.url === INDEX_URL || request.url === BASE_URL.href) && !response.headers.get("Content-Type")?.includes("text/html")) throw new Error("Invalid offline document");
         await cache.put(request, response);
       }));
+      // Switch only the request handler. No reload, navigation or message is
+      // sent to a page with a draft or a live training session.
+      if (await prepareUpgrade(cache)) await self.skipWaiting();
     } catch (error) {
       await caches.delete(CACHE_NAME);
       throw error;
     }
-    // Leave an existing controller and its in-progress forms alone. The browser
-    // activates a complete update once all old controlled pages have closed.
   })());
 });
 
@@ -64,9 +97,14 @@ self.addEventListener("activate", event => {
 });
 
 self.addEventListener("fetch", event => {
-  const request = event.request;
+  let request = event.request;
   if (request.method !== "GET" || request.headers.has("Authorization") || request.headers.has("X-Shenke-Profile-Key") || request.cache === "no-store") return;
+  if (request.mode === "navigate" && request.url === DIRECT_ENTRY) request = new Request(INDEX_URL);
   const url = new URL(request.url);
+  if (RC6_ASSETS.has(url.href)) {
+    event.respondWith(caches.open(CACHE_NAME).then(async cache => (await cache.match(request)) || fetch(request)));
+    return;
+  }
   // Exact allowlist: API, another app's assets, and arbitrary same-origin GETs
   // are never intercepted or placed into Cache Storage.
   if (!STATIC_URLS.has(url.href)) return;

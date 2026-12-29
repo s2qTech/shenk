@@ -21,7 +21,7 @@ function worker(options = {}) {
   };
   const context = vm.createContext({
     URL, Request, Response, caches,
-    self: { location: { href: `${base}sw.js` }, addEventListener: (name, handler) => { handlers[name] = handler; },
+    self: { location: { href: `${base}sw.js` }, registration: { active: options.active }, addEventListener: (name, handler) => { handlers[name] = handler; },
       skipWaiting: () => { skipped = true; }, clients: { claim: async () => {} } },
     fetch: async request => {
       network++;
@@ -125,5 +125,68 @@ test("failed or non-HTML document responses are never saved as the offline docum
     await sw.request(new Request(`${sw.base}index.html`));
     const cache = await sw.caches.open(sw.CACHE_NAME);
     assert.equal(await cache.match(`${sw.base}index.html`), undefined);
+  }
+});
+
+function upgrade(options = {}) {
+  const html = fs.readFileSync(path.join(__dirname, "../index.html"), "utf8");
+  return worker({ active: true, fetch(request) {
+    if (request.url.endsWith(options.fail || "/never")) return new Response("", { status: 503 });
+    const document = request.url.endsWith("/") || request.url.endsWith("/index.html");
+    if (!document) return new Response("public file");
+    return new Response(options.html || html, { headers: { "Content-Type": "text/html" } });
+  } });
+}
+
+test("RC6 and an already waiting RC8 can hand over without closing other pages", async () => {
+  const sw = upgrade();
+  const old = await sw.caches.open(sw.CACHE_PREFIX + "2026-12-12-u2");
+  await sw.caches.open(sw.CACHE_PREFIX + "2026-12-28-u18");
+  await old.put(sw.base, new Response("old homepage"));
+  await old.put(sw.base + "src/app.js?v=20261212-u2", new Response("old script"));
+  await old.put(sw.base + "assets/illustrations/today-walk.png", new Response("illustration"));
+  await old.put(sw.base + "src/coach.js?v=20261212-u2", new Response("private", { headers: { "Cache-Control": "private" } }));
+  await old.put(sw.base + "api/records", new Response("not static"));
+  await sw.lifecycle("install");
+  assert.equal(sw.skipped(), true);
+  await sw.lifecycle("activate");
+  const cache = await sw.caches.open(sw.CACHE_NAME);
+  assert.equal(await cache.match("api/records"), undefined);
+  assert.equal(await cache.match("src/coach.js?v=20261212-u2"), undefined);
+  const before = sw.network();
+  const html = fs.readFileSync(path.join(__dirname, "../index.html"), "utf8");
+  for (const url of [sw.base, sw.base + "index.html"]) {
+    assert.equal(await (await sw.request(new Request(url))).text(), html);
+  }
+  const direct = { mode: "navigate", method: "GET", headers: new Headers(), url: sw.base + "?v=rc8" };
+  assert.equal(await (await sw.request(direct)).text(), html);
+  assert.equal(sw.request({ ...direct, url: sw.base + "?v=rc8&other=1" }), undefined);
+  assert.equal(sw.request({ ...direct, headers: new Headers({ Authorization: "synthetic" }) }), undefined);
+  assert.equal(await (await sw.request(new Request(sw.base + "src/app.js?v=20261212-u2"))).text(), "old script");
+  assert.equal(await (await sw.request(new Request(sw.base + "assets/illustrations/today-walk.png"))).text(), "illustration");
+  assert.equal(sw.network(), before);
+});
+
+test("only a verified predecessor can be replaced early", async () => {
+  for (const [names, expected] of [
+    [[], false], [["unknown"], false], [["2026-12-28-u18"], true], [["2026-12-12-u2"], true],
+    [["unknown", "2026-12-28-u18"], false]
+  ]) {
+    const sw = upgrade();
+    for (const name of names) await sw.caches.open(sw.CACHE_PREFIX + name);
+    await sw.lifecycle("install");
+    assert.equal(sw.skipped(), expected);
+  }
+});
+
+test("failed or mixed upgrades preserve the old offline page and never take over", async () => {
+  for (const options of [{ fail: "/assets/coach/openai.svg" }, { html: "<html>stale shell</html>" }]) {
+    const sw = upgrade(options);
+    const old = await sw.caches.open(sw.CACHE_PREFIX + "2026-12-12-u2");
+    await old.put(sw.base, new Response("old homepage"));
+    await assert.rejects(sw.lifecycle("install"), /incomplete|Mismatched/);
+    assert.equal(sw.skipped(), false);
+    assert.equal(sw.stores.has(sw.CACHE_NAME), false);
+    assert.equal(await (await old.match(sw.base)).text(), "old homepage");
   }
 });
