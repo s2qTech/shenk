@@ -97,6 +97,7 @@ internal class GuidanceResolutionIndex(
                     ?: data.fieldString("id")
                     ?: planRecord?.id,
                 planTemplateId = data.fieldString("planTemplateId"),
+                movementIds = io.s2qtech.shenk.model.MovementLibrary.savedIds(data),
             )
         }
 

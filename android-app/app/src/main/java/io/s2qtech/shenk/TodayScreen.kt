@@ -19,10 +19,7 @@ import androidx.compose.material.icons.rounded.MonitorWeight
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.WaterDrop
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,17 +63,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.s2qtech.shenk.model.GuidanceSource
@@ -164,12 +158,12 @@ fun TodayRoute(
             backupBusy = true
             try {
                 withContext(Dispatchers.IO) { businessBackup.exportTo(uri) }
-                snackbar.showSnackbar("业务备份已导出")
+                snackbar.showSnackbar("备份已保存")
                 sheet = null
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                snackbar.showSnackbar("备份导出失败，本机数据未改变")
+                snackbar.showSnackbar("备份保存失败，本机数据未改变")
             } finally {
                 backupBusy = false
             }
@@ -226,6 +220,7 @@ fun TodayRoute(
             cloudConfigured = connection.configured,
             dailyReviewState = dailyReviewState,
             onDailyReview = { sheet = TodaySheet.DAILY_REVIEW },
+            onCoach = onPlanning,
             onTraining = { onTraining(records?.guidance) },
             onRecordDay = { sheet = TodaySheet.RECORD_DAY },
         )
@@ -468,6 +463,7 @@ private fun TodayScreen(
     cloudConfigured: Boolean,
     dailyReviewState: io.s2qtech.shenk.sync.DailyReviewState,
     onDailyReview: () -> Unit,
+    onCoach: () -> Unit,
     onTraining: () -> Unit,
     onRecordDay: () -> Unit,
 ) {
@@ -520,6 +516,7 @@ private fun TodayScreen(
                 state = dailyReviewState,
                 hasConfirmedDayRecord = records?.guidance?.source == GuidanceSource.ACTUAL,
                 onOpen = onDailyReview,
+                onCoach = onCoach,
             )
             Spacer(Modifier.height(24.dp))
         }
@@ -541,7 +538,7 @@ private fun TodayDestinationBar(
                 icon = Icons.AutoMirrored.Rounded.ShowChart,
             ),
             ThumbAction(
-                label = "计划",
+                label = "教练",
                 onClick = onPlanning,
                 testTag = "today-open-planning",
                 icon = Icons.Rounded.AutoAwesome,
@@ -574,16 +571,8 @@ private fun GuidanceBlock(
                 val showArt = maxWidth >= 290.dp && LocalDensity.current.fontScale < 1.4f
                 val imageWidth = (maxWidth * 0.45f).coerceAtMost(174.dp)
                 if (showArt) {
-                    Box(Modifier.matchParentSize().clipToBounds()) {
-                        Image(
-                            painter = painterResource(R.drawable.today_walk),
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.align(Alignment.BottomEnd)
-                                .offset(x = 9.dp, y = imageWidth * 0.55f)
-                                .requiredSize(width = imageWidth, height = imageWidth * 1.5f),
-                        )
-                    }
+                    ReadinessOrb(Modifier.align(Alignment.CenterEnd).padding(end = 24.dp)
+                        .size((imageWidth * 0.56f).coerceAtMost(94.dp)))
                 }
                 Column(
                     Modifier.fillMaxWidth().heightIn(min = if (showArt) 156.dp else 0.dp)
@@ -612,6 +601,9 @@ private fun GuidanceBlock(
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+            }
+            if (guidance.movementIds.isNotEmpty()) {
+                Box(Modifier.padding(horizontal = 16.dp)) { MovementLinks(guidance.movementIds) }
             }
             when (TodayPrimaryActionResolver.resolve(guidance)) {
                 TodayPrimaryAction.NONE -> Unit
@@ -695,7 +687,12 @@ internal fun CoachReviewSection(
     state: io.s2qtech.shenk.sync.DailyReviewState,
     hasConfirmedDayRecord: Boolean,
     onOpen: () -> Unit,
+    onCoach: (() -> Unit)? = null,
 ) {
+    if (!hasConfirmedDayRecord && onCoach != null) {
+        TodaySecondaryActionButton(label = "和教练聊聊今天怎么练", onClick = onCoach, modifier = Modifier.fillMaxWidth())
+        return
+    }
     Column(Modifier.fillMaxWidth().testTag("today-coach-review")) {
         Text("教练简评", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))

@@ -26,6 +26,8 @@
         "plan_import_batches",
         "goal_sets",
         "coach_strategies",
+        "coach_memories",
+        "goal_milestones",
         "planning_runs",
         "coach_plan_patches"
       ]
@@ -46,11 +48,14 @@
     "executionMode": {
       "enum": ["simple", "prepare_only", "alternating", "bilateral_hold", "bilateral_reps"]
     },
+    "movementId": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$" },
+    "movementIds": { "type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": true, "items": { "$ref": "#/$defs/movementId" } },
     "routineStep": {
       "type": "object",
       "required": ["stepId", "durationSeconds"],
       "properties": {
         "stepId": { "$ref": "#/$defs/id" },
+        "movementId": { "$ref": "#/$defs/movementId" },
         "name": { "type": "string", "maxLength": 160 },
         "phase": { "type": "string", "maxLength": 80 },
         "durationSeconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 21600 },
@@ -118,6 +123,7 @@
         "estimatedMinutes": { "type": "number", "minimum": 0, "maximum": 1440 },
         "intensity": { "type": "integer", "minimum": 1, "maximum": 5 },
         "needsTimer": { "type": "boolean" },
+        "movementIds": { "$ref": "#/$defs/movementIds" },
         "routineId": { "$ref": "#/$defs/id" },
         "status": { "$ref": "#/$defs/completionStatus" }
       },
@@ -130,7 +136,7 @@
         "id": { "$ref": "#/$defs/id" },
         "date": { "$ref": "#/$defs/isoDate" },
         "reason": { "type": "string", "maxLength": 2000 },
-        "toSnapshot": { "type": "object" },
+        "toSnapshot": { "type": "object", "properties": { "movementIds": { "$ref": "#/$defs/movementIds" } } },
         "adjustedAt": { "$ref": "#/$defs/isoTimestamp" }
       },
       "additionalProperties": true
@@ -346,6 +352,32 @@
       },
       "additionalProperties": true
     },
+    "goalMilestone": {
+      "type":"object","additionalProperties":false,"required":["id","summary","confirmedOn"],
+      "properties":{
+        "id":{"type":"string","pattern":"^milestone_[0-9a-f]{32}$"},
+        "outlook":{"type":"object","additionalProperties":false,"required":["goalRef","condition","reviewOn"],"dependentRequired":{"earliest":["latest"],"latest":["earliest"]},
+          "properties":{"goalRef":{"$ref":"#/$defs/id"},"condition":{"type":"string","minLength":1,"maxLength":90},"reviewOn":{"type":"string","format":"date"},"earliest":{"type":"string","format":"date"},"latest":{"type":"string","format":"date"}}},
+        "summary":{"type":"string","minLength":1,"maxLength":90},
+        "confirmedOn":{"$ref":"#/$defs/isoDate"},
+        "createdAt":{"type":"string","format":"date-time"},
+        "updatedAt":{"type":"string","format":"date-time"},
+        "deletedAt":{"type":"null"}
+      }
+    },
+    "coachMemory": {
+      "type":"object","additionalProperties":false,"required":["id","slot","summary","confirmedOn"],
+      "properties":{
+        "id":{"type":"string","pattern":"^memory_(goal|access|rhythm|preference|milestone|activity)$"},
+        "slot":{"enum":["goal","access","rhythm","preference","milestone","activity"]},
+        "summary":{"type":"string","minLength":1,"maxLength":90},
+        "confirmedOn":{"$ref":"#/$defs/isoDate"},
+        "reviewOn":{"$ref":"#/$defs/isoDate"},
+        "createdAt":{"type":"string","format":"date-time"},
+        "updatedAt":{"type":"string","format":"date-time"},
+        "deletedAt":{"type":"null"}
+      }
+    },
     "coachStrategy": {
       "type": "object",
       "required": ["id", "version", "lifecycle", "effectiveFrom", "boundaries"],
@@ -461,6 +493,8 @@
         { "if": { "properties": { "entity": { "const": "daily_reviews" } }, "required": ["entity"] }, "then": { "properties": { "data": { "$ref": "#/$defs/dailyReview" } } } },
         { "if": { "properties": { "entity": { "const": "plan_import_batches" } }, "required": ["entity"] }, "then": { "properties": { "data": { "$ref": "#/$defs/planImportBatch" } } } },
         { "if": { "properties": { "entity": { "const": "goal_sets" } }, "required": ["entity"] }, "then": { "properties": { "data": { "$ref": "#/$defs/goalSet" } } } },
+        { "if": { "properties": { "entity": { "const": "coach_memories" }, "deletedAt": {"type":"null"} }, "required": ["entity"] }, "then": { "properties": { "data": { "$ref": "#/$defs/coachMemory" } } } },
+        { "if": { "properties": { "entity": { "const": "goal_milestones" }, "deletedAt": {"type":"null"} }, "required": ["entity"] }, "then": { "properties": { "data": { "$ref": "#/$defs/goalMilestone" } } } },
         { "if": { "properties": { "entity": { "const": "coach_strategies" } }, "required": ["entity"] }, "then": { "properties": { "data": { "$ref": "#/$defs/coachStrategy" } } } },
         { "if": { "properties": { "entity": { "const": "planning_runs" } }, "required": ["entity"] }, "then": { "properties": { "data": { "$ref": "#/$defs/planningRun" } } } },
         { "if": { "properties": { "entity": { "const": "coach_plan_patches" } }, "required": ["entity"] }, "then": { "properties": { "data": { "$ref": "#/$defs/coachPlanPatchRecord" } } } }

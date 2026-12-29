@@ -16,6 +16,10 @@ kotlin {
 }
 
 sourceSets {
+    main {
+        resources.srcDir(rootProject.file("../assets"))
+        resources.include("motion/catalog.json", "motion/renderer.js")
+    }
     test {
         resources.srcDir(rootProject.file("../contracts/conformance"))
     }

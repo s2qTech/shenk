@@ -7,7 +7,7 @@
   },
   "x-shenk-supported-contract-versions": ["1.0", "2.0"],
   "x-shenk-entity-owners": {
-    "planning": ["plan_templates", "routine_templates", "daily_plan_items", "plan_adjustments", "plan_import_batches", "goal_sets", "coach_strategies"],
+    "planning": ["plan_templates", "routine_templates", "daily_plan_items", "plan_adjustments", "plan_import_batches", "goal_sets", "coach_strategies", "coach_memories", "goal_milestones"],
     "timer": ["timer_sessions"],
     "record": ["timer_session_links", "training_logs", "body_metrics", "status_checkins", "weather_logs", "feedback_summaries"],
     "ai_review": ["daily_reviews"],
@@ -193,14 +193,29 @@
           "provider": { "$ref": "#/components/schemas/AiProvider" },
           "retry": { "type": "boolean" },
           "snapshot": {
-            "type": "object", "additionalProperties": false, "description": "At most 16384 UTF-8 bytes. No chat history. Array references are one-based.",
+            "type": "object", "additionalProperties": false, "description": "At most 16384 UTF-8 bytes. Dialog accepts one bounded topic, no transcript. Array references are one-based.",
             "required": ["schema", "task", "date", "request", "goals", "steps", "context"],
-            "dependentRequired": { "question": ["answer"], "answer": ["question"] },
-            "if": { "properties": { "task": { "const": "routine" } } },
+            "allOf": [
+              { "if": { "properties": { "task": { "const": "dialog" } } }, "then": { "required": ["tone","detail","agenda"] }, "else": { "properties":{"coaching":false,"catalogVersion":false,"tone":false,"detail":false,"topic":false,"focusDate":false,"agenda":false} } },
+              { "if": { "properties": { "task": { "const": "goals" } } }, "then": { "properties": { "steps":{"maxItems":0} } } },
+              { "if": { "properties": { "task": { "const": "routine" } } }, "then": { "required": ["routine"] } }
+            ],
+            "dependentRequired": { "coaching":["catalogVersion"], "question": ["answer"], "answer": ["question"] },
+            "if": { "properties": { "steps": { "minItems": 1 } } },
             "then": { "required": ["routine"], "properties": { "steps": { "minItems": 1 } } },
             "else": { "not": { "required": ["routine"] }, "properties": { "steps": { "maxItems": 0 } } },
             "properties": {
-              "schema": { "const": "coach_context/v1" }, "task": { "enum": ["goals", "routine"] },
+              "schema": { "const": "coach_context/v1" }, "task": { "enum": ["goals", "routine", "dialog"] },
+              "catalogVersion": { "const": 1 },
+              "coaching": {"$ref":"#/components/schemas/Coaching"},
+              "tone": { "enum": ["steady", "warm", "direct"] },
+              "detail": { "enum": ["short", "explain"] },
+              "topic": { "type": "string", "maxLength": 300, "minLength": 1 },
+              "focusDate": { "type": "string", "format": "date" },
+              "agenda": { "type": "array", "maxItems": 28, "items": {
+                "type": "object", "required": ["date"], "additionalProperties": false,
+                "properties": { "date": {"type":"string","format":"date"}, "locked":{"type":"boolean"}, "movements":{"$ref":"#/components/schemas/CoachMovements"}, "trainingType":{"type":"string","maxLength":48}, "minutes":{"type":"number","minimum":0,"maximum":1440}, "intensity":{"type":"integer","minimum":1,"maximum":5} }
+              } },
               "date": { "type": "string", "format": "date" },
               "request": { "type": "string", "minLength": 1, "maxLength": 300 },
               "question": { "enum": ["target", "duration", "movement", "constraint"] },
@@ -218,7 +233,7 @@
               "context": {
                 "type": "object", "additionalProperties": false, "required": ["training", "checkins", "trend", "boundaries"],
                 "properties": {
-                  "training": { "type": "array", "maxItems": 28 }, "checkins": { "type": "array", "maxItems": 28 },
+                  "training": { "type": "array", "maxItems": 28, "description":"Astra dialog may include recorded distanceKm and perceivedEffort for completed sessions." }, "checkins": { "type": "array", "maxItems": 28 },
                   "trend": { "type": "object" }, "boundaries": { "type": "object" }
                 }
               }
@@ -226,6 +241,70 @@
           }
         }
       },
+      "CoachNote": {
+        "description":"A candidate only. Share the edited summary through the v2 planning owner only after a user confirmation.",
+        "type":"object","additionalProperties":false,"required":["slot","summary"],
+        "properties":{
+          "slot":{"enum":["goal","access","rhythm","preference","milestone","activity"]},
+          "summary":{"type":"string","minLength":1,"maxLength":90},
+          "reviewOn":{"type":"string","format":"date"}
+        }
+      },
+      "CoachOutlook": {"type":"object","additionalProperties":false,"required":["summary","condition","reviewOn"],"dependentRequired":{"earliest":["latest"],"latest":["earliest"]},
+        "properties":{"summary":{"type":"string","minLength":1,"maxLength":90},"condition":{"type":"string","minLength":1,"maxLength":90},"reviewOn":{"type":"string","format":"date"},"earliest":{"type":"string","format":"date"},"latest":{"type":"string","format":"date"}}},
+      "Coaching": {
+        "not":{"anyOf":[{"required":["autoRoute","solHigh"]},{"required":["autoRoute","astraHigh"]},{"required":["solHigh","astraHigh"]}]},
+        "dependentSchemas":{"archive":{"anyOf":[{"required":["solHigh"]},{"required":["astraHigh"]}]}},
+        "dependentRequired":{"astraHigh":["archive"],"followUp":["astraHigh"],"dialogueVersion":["astraHigh","followUp"],"weeklyReview":["dialogueVersion"]},
+        "type":"object","additionalProperties":false,"required":["version","weeks","thread","memory"],
+        "properties":{
+          "version":{"const":1},
+          "explainDraft":{"const":true,"description":"Opt in to a transient coaching sentence on a draft. Never copied into records or sync."},
+          "autoRoute":{"const":true,"description":"Official OpenAI Sol profile only. Select Sol or Astra before the single call."},
+          "archive":{"type":"object","additionalProperties":false,"required":["version","pending"],"properties":{
+            "version":{"const":1},"pending":{"type":"array","maxItems":20,"uniqueItems":true,"items":{"enum":["plan_templates","routine_templates","daily_plan_items","plan_adjustments","timer_sessions","timer_session_links","training_logs","body_metrics","weather_logs","media_assets","feedback_summaries","status_checkins","daily_reviews","plan_import_batches","goal_sets","coach_strategies","coach_memories","goal_milestones","planning_runs","coach_plan_patches"]}}
+          },"description":"Allow one read-only batch and at most two fixed High inferences. Never query pending entity types."},
+          "dialogueVersion":{"const":2},
+          "weeklyReview":{"type":"array","maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["monday","planned","budgeted","planMinutes","matched","other","off","unknown","sessions","timed","seconds","measured","meters","rated","effortSum","short","modified"],"properties":{"monday":{"type":"string","format":"date"},"planned":{"type":"integer","minimum":0},"budgeted":{"type":"integer","minimum":0},"planMinutes":{"type":"integer","minimum":0},"matched":{"type":"integer","minimum":0},"other":{"type":"integer","minimum":0},"off":{"type":"integer","minimum":0},"unknown":{"type":"integer","minimum":0},"sessions":{"type":"integer","minimum":0},"timed":{"type":"integer","minimum":0},"seconds":{"type":"integer","minimum":0},"measured":{"type":"integer","minimum":0},"meters":{"type":"integer","minimum":0},"rated":{"type":"integer","minimum":0},"effortSum":{"type":"integer","minimum":0},"short":{"type":"integer","minimum":0},"modified":{"type":"integer","minimum":0}}}},
+          "followUp":{"type":"object","additionalProperties":false,"required":["version"],"properties":{
+            "version":{"const":1},"previous":{"type":"object","additionalProperties":false,"required":["summary","condition","reviewOn","confirmedOn"],"dependentRequired":{"earliest":["latest"],"latest":["earliest"]},
+        "properties":{"summary":{"type":"string","minLength":1,"maxLength":90},"confirmedOn":{"type":"string","format":"date"},"condition":{"type":"string","minLength":1,"maxLength":90},"reviewOn":{"type":"string","format":"date"},"earliest":{"type":"string","format":"date"},"latest":{"type":"string","format":"date"}}}
+          },"description":"Adaptive conversation. With published goals, latest confirmed estimate without internal identifiers. Never starts a separate inference."},
+          "astraHigh":{"const":true,"description":"Official GPT-6.3 Astra with high effort. May suggest a preview from a situation report. Confirmation is always required."},
+          "solHigh":{"const":true,"description":"Pin only the official GPT-6.2 Sol coach to high reasoning effort."},
+          "measurements":{"type":"object","minProperties":1,"propertyNames":{"enum":["weightKg","waistCm","bodyFatPct","muscleKg"]},
+            "description":"56-day confirmed measurement counts and ordered observations. Up to eight samples per metric, keeping the first and most recent seven.",
+            "additionalProperties":{"type":"object","additionalProperties":false,"required":["count","samples"],"properties":{
+              "count":{"type":"integer","minimum":1},
+              "samples":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["date","value"],"properties":{
+                "date":{"type":"string","format":"date"},"value":{"type":"number"}
+              }}}
+            }}
+          },
+          "goalSince":{"type":"string","format":"date","description":"Effective date of the supplied published goal set."},
+          "milestones":{"type":"array","maxItems":4,"items":{"type":"object","additionalProperties":false,"required":["summary","confirmedOn"],"properties":{
+            "summary":{"type":"string","minLength":1,"maxLength":90},"confirmedOn":{"type":"string","format":"date"}
+          }}},
+          "weeks":{"type":"array","maxItems":8,"items":{
+            "type":"object","additionalProperties":false,"required":["end","sessions","short","skipped","rest","seconds","timed"],
+            "properties":{"end":{"type":"string","format":"date"},"sessions":{"type":"integer","minimum":0},"short":{"type":"integer","minimum":0},
+              "skipped":{"type":"integer","minimum":0},"rest":{"type":"integer","minimum":0},"seconds":{"type":"integer","minimum":0},"timed":{"type":"integer","minimum":0}}
+          }},
+          "thread":{"type":"array","maxItems":3,"items":{
+            "type":"object","additionalProperties":false,"required":["user","coach"],
+            "properties":{"user":{"type":"string","minLength":1,"maxLength":300},"coach":{"type":"string","minLength":1,"maxLength":220}}
+          }},
+          "memory":{"type":"array","maxItems":6,"items":{"type":"object","additionalProperties":false,"required":["slot","summary","confirmedOn"],
+            "properties":{"slot":{"enum":["goal","access","rhythm","preference","milestone","activity"]},"summary":{"type":"string","minLength":1,"maxLength":90},
+              "confirmedOn":{"type":"string","format":"date"},"reviewOn":{"type":"string","format":"date"}}
+          }}
+        }
+      },
+      "CoachMovements": {
+        "description": "Exact catalogue titles. Required for each non-rest day when catalogVersion is 1. Never returned for rest or legacy requests.",
+        "type": "array", "minItems": 1, "maxItems": 6, "uniqueItems": true, "items": { "type": "string", "maxLength": 36 }
+      },
+      "CoachDraftLead": {"type":"string","minLength":1,"maxLength":600,"x-legacyMaxLength":120,"description":"Plain text for preview only. Requires coaching.explainDraft. Limit 120 characters unless coaching.dialogueVersion is 2."},
       "CoachResponse": {
         "type": "object", "required": ["state", "jobId", "proposal"],
         "properties": {
@@ -234,9 +313,19 @@
           "proposal": { "oneOf": [
             { "type": "null" },
             { "type": "object", "additionalProperties": false, "required": ["kind"], "properties": { "kind": { "const": "out_of_scope" } } },
+            { "type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"choose_routine"}} },
+            { "type":"object","additionalProperties":false,"required":["kind","text"],"properties":{"kind":{"const":"advice"},"outlook":{"$ref":"#/components/schemas/CoachOutlook"},"note":{"$ref":"#/components/schemas/CoachNote"},"movements":{"$ref":"#/components/schemas/CoachMovements"},"text":{"type":"string","minLength":1,"maxLength":600}} },
+            { "type":"object","additionalProperties":false,"required":["kind","days","reason"],"properties":{
+              "kind":{"const":"schedule"},"note":{"$ref":"#/components/schemas/CoachNote"},"outlook":{"$ref":"#/components/schemas/CoachOutlook"},"lead":{"$ref":"#/components/schemas/CoachDraftLead"},"reason":{"enum":["request","recovery","continuity","availability"]},
+              "days":{"type":"array","minItems":1,"maxItems":14,"items":{"type":"object","required":["date","trainingType","minutes","intensity"],"additionalProperties":false,"properties":{
+                "date":{"type":"string","format":"date"},"trainingType":{"enum":["easy_walk","quality_walk","strength","indoor_cardio","travel_strength","recovery","stretch","warmup","cooldown","seat_recovery","rest"]},
+                "movements":{"$ref":"#/components/schemas/CoachMovements"},
+                "minutes":{"type":"integer","minimum":0,"maximum":180},"intensity":{"type":"integer","minimum":1,"maximum":5}
+              }}}
+            } },
             { "type": "object", "additionalProperties": false, "required": ["kind", "question"], "properties": { "kind": { "const": "clarify" }, "question": { "enum": ["target", "duration", "movement", "constraint"] } } },
             { "type": "object", "additionalProperties": false, "required": ["kind", "reason", "items", "omit"], "properties": {
-              "kind": { "const": "proposal" }, "reason": { "enum": ["request", "recovery", "continuity", "availability"] },
+              "kind": { "const": "proposal" }, "lead": { "$ref":"#/components/schemas/CoachDraftLead" }, "reason": { "enum": ["request", "recovery", "continuity", "availability"] },
               "omit": { "type": "array", "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
               "items": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "type": "object", "description": "Existing source index with optional target or seconds, or new metric/target/unit or name/seconds. Routine rows may also specify reps (1-999) with optional sets (1-99) as display guidance. Timer seconds are separate. All original indices must appear exactly once across items and omit." } }
             } }
@@ -284,6 +373,12 @@
             "required": ["promptTokens", "promptCacheHitTokens", "promptCacheMissTokens", "completionTokens", "reasoningTokens", "totalTokens"],
             "properties": {
               "promptTokens": { "type": "integer", "minimum": 0 },
+              "coachLookup":{"type":"object","additionalProperties":false,"required":["history","blocked","searches","unavailable","pmids"],"properties":{
+                "history":{"type":"integer","minimum":0,"maximum":4},"blocked":{"type":"integer","minimum":0,"maximum":4},
+                "searches":{"type":"integer","minimum":0,"maximum":2},"unavailable":{"type":"integer","minimum":0,"maximum":2},
+                "pmids":{"type":"array","maxItems":4,"uniqueItems":true,"items":{"type":"string","pattern":"^[0-9]{6,9}$"}}
+              }},
+              "coachModel": { "enum": ["gpt-6.2-sol","gpt-6.3-astra"] },
               "promptCacheHitTokens": { "type": "integer", "minimum": 0 },
               "promptCacheMissTokens": { "type": "integer", "minimum": 0 },
               "completionTokens": { "type": "integer", "minimum": 0 },
@@ -330,7 +425,7 @@
           "plan_templates", "routine_templates", "daily_plan_items", "plan_adjustments",
           "timer_sessions", "timer_session_links", "training_logs", "body_metrics",
           "weather_logs", "media_assets", "feedback_summaries", "status_checkins",
-          "daily_reviews", "plan_import_batches", "goal_sets", "coach_strategies",
+          "daily_reviews", "plan_import_batches", "goal_sets", "coach_strategies", "coach_memories", "goal_milestones",
           "planning_runs", "coach_plan_patches"
         ]
       },

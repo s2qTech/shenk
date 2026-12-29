@@ -1,6 +1,7 @@
 package io.s2qtech.shenk
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
@@ -400,16 +401,19 @@ class MainActivityTest {
         val sheetHeight = sheetBounds.bottom - sheetBounds.top
         assertTrue(sheetHeight <= rootHeight * (2f / 3f) + 1.dp)
         composeRule.onNodeWithTag("planning-screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("open-coach").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("coach-input").assertIsDisplayed()
         composeRule.onNodeWithTag("coach-generate").assertIsNotEnabled()
-        composeRule.onNodeWithTag("planning-subpage-back").performClick()
-        composeRule.onNodeWithTag("open-plan-feedback").assertIsDisplayed()
-        composeRule.onNodeWithTag("open-plan-import").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("plan-patch-input").assertIsDisplayed()
-        composeRule.onNodeWithTag("planning-subpage-back").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("open-plan-feedback").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("generate-weekly-feedback").assertIsDisplayed()
+        composeRule.onNodeWithTag("open-plan-feedback").assertDoesNotExist()
+        composeRule.onNodeWithTag("open-plan-import").assertDoesNotExist()
+        composeRule.onNodeWithTag("plan-patch-input").assertDoesNotExist()
+        composeRule.onNodeWithTag("coach-input").performTextInput("帮我安排明天的训练")
+        composeRule.onNodeWithTag("coach-generate").assertIsEnabled()
+        composeRule.onNodeWithText("教练设置").performScrollTo().performClick()
+        composeRule.waitUntil(5000) { composeRule.onAllNodesWithText("鼓励").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("鼓励").performClick()
+        composeRule.onNodeWithText("详细讲解").performClick()
+        composeRule.onNodeWithText("返回对话").performClick()
+        composeRule.onNodeWithText("帮我安排明天的训练").assertExists()
     }
 
     @Test
@@ -525,8 +529,8 @@ class MainActivityTest {
         }
 
         composeRule.onNodeWithTag("today-open-planning").performClick()
-        composeRule.onNodeWithTag("open-plan-import").performClick()
-        composeRule.onNodeWithTag("plan-patch-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("coach-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("plan-patch-input").assertDoesNotExist()
         assertTrue(
             composeRule.onAllNodesWithTag("pending-plan-synthetic-pending-patch")
                 .fetchSemanticsNodes()

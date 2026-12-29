@@ -56,7 +56,7 @@
   if (!EntityStore) {
     throw new Error("ShenkeEntityStore is required before app.js");
   }
-  const COACH_ENTITIES = ["daily_reviews", "goal_sets", "coach_strategies", "plan_import_batches"];
+  const COACH_ENTITIES = ["daily_reviews", "goal_sets", "coach_strategies", "coach_memories", "goal_milestones", "plan_import_batches"];
   const SHARED_ENTITIES = [
     ...COACH_ENTITIES,
     "plan_templates",
@@ -73,7 +73,7 @@
     "status_checkins"
   ];
   const SHENK_WRITE_ENTITIES = [
-    "daily_reviews", "goal_sets", "plan_import_batches",
+    "daily_reviews", "goal_sets", "coach_memories", "goal_milestones", "plan_import_batches",
     "plan_templates",
     "routine_templates",
     "daily_plan_items",
@@ -167,17 +167,16 @@
     today: { label: "今日", icon: "home" },
     calendar: { label: "日历", icon: "calendar" },
     timer: { label: "训练", icon: "activity" },
-    plan: { label: "计划", icon: "clipboard" },
+    plan: { label: "教练", icon: "conversation" },
     records: { label: "记录", icon: "list" },
     data: { label: "数据", icon: "bar-chart-2" },
     settings: { label: "设置", icon: "settings" }
   };
 
   const SETTINGS_SECTION_META = {
-    cloud: { label: "云端", hint: "同步配置", title: "云数据库", subtitle: "手机和网页同步到同一份身刻记录" },
-    plan: { label: "计划", hint: "草案导入", title: "计划草案", subtitle: "粘贴 Codex 输出，预览后再写入日历计划" },
-    feedback: { label: "反馈", hint: "摘要导出", title: "Codex 反馈", subtitle: "导出训练、状态和计时器摘要" },
-    local: { label: "本地", hint: "导入导出", title: "本地数据", subtitle: "导入、导出和种子记录" }
+    cloud: { label: "同步", hint: "连接与设备", title: "云端同步", subtitle: "手机与网页使用同一份身刻记录" },
+    coach: { label: "教练", hint: "性格与模型", title: "身刻教练", subtitle: "在这个浏览器里选择你喜欢的沟通方式" },
+    local: { label: "备份", hint: "本机数据", title: "本机备份", subtitle: "换设备或手动恢复数据时使用" }
   };
 
   const TIMER_TYPE_META = {
@@ -326,7 +325,9 @@
     visibleMonth: todayISO().slice(0, 7),
     activeTab: "today",
     todayMetric: "weightKg",
-    planSection: "coach",
+    coachFocus: false,
+    coachDetails: false,
+    timerExpanded: false,
     detailOpen: false,
     editMode: false,
     message: "",
@@ -361,11 +362,18 @@
     legacyCheckpointAt: ""
   };
 
+  const moves = window.ShenkMoves;
   const coach = window.ShenkCoach?.({
     app, state, today: todayISO, escape: escapeHtml, icon: uiIcon, render, request: syncRequest,
+    focusDay(date, showPlan = false) {
+      state.activeTab = "calendar";
+      state.coachFocus = state.coachDetails = false;
+      if (showPlan) openDateDrawer(date);
+      else focusCalendarDate(date);
+    },
     configured: () => hasShenkSyncConfig() && normalizeSyncApiBase(state.syncConfig.apiBase) === DEFAULT_CLOUD_API_BASE,
     commit: commitRecordMutation, after: syncAfterLocalSave, effectivePlan: getEffectivePlanForDate, device: getDeviceId,
-    normalize: normalizeSharedEnvelope,
+    library: renderRoutineLibrary, symbol: BRAND_META.symbolDark, normalize: normalizeSharedEnvelope,
     upsert(entity, data) {
       upsertSharedEnvelope(state.records, entity, data, null, { contractVersion: "2.0" });
       return state.records[entity].find(record => record.id === data.id);
@@ -386,7 +394,8 @@
     registerPassiveCloudRefresh();
     render();
     registerOfflineSupport();
-    const snapshot = normalizeSnapshot(await loadSnapshot());
+    const [loaded] = await Promise.all([loadSnapshot(), moves?.load()]);
+    const snapshot = normalizeSnapshot(loaded);
     const migrated = await initializeEntityStore(snapshot);
     state.entityStoreAvailable = Boolean(migrated.available);
     state.legacyCheckpointAt = migrated.legacyCheckpoint?.createdAt || "";
@@ -394,15 +403,6 @@
     state.outbox = Array.isArray(migrated.outbox) ? migrated.outbox : [];
     state.records = normalizeSharedRecords(snapshot.records);
     refreshLegacyCachesFromSharedRecords();
-    if (!state.workouts.length) {
-      seedWorkouts().forEach((workout) => upsertSharedEnvelope(
-        state.records,
-        "training_logs",
-        workoutToTrainingLogData(workout, { compatSource: "seed" })
-      ));
-      refreshLegacyCachesFromSharedRecords();
-      await saveSnapshot("已载入历史种子记录");
-    }
     state.ready = true;
     registerLegacySnapshotCheckpoint();
     if (state.entityStoreAvailable && (migrated.migrated || !state.legacyCheckpointAt)) {
@@ -461,6 +461,23 @@
       respondToTimerReady(event);
       return;
     }
+    const frame = app.querySelector("[data-timer-frame]");
+    const activeFrame = frame && event.source === frame.contentWindow &&
+      isTrustedTimerMessageOrigin(event.origin) && event.origin === getFrameTargetOrigin(frame);
+    if (data.type?.startsWith?.("shenke.timer.")) {
+      if (!activeFrame || data.source !== "home-training-timer") return;
+      const id = data.payload?.id;
+      if (data.type === "shenke.timer.state") {
+        frame.dataset.phase = ["preview", "running", "paused", "finished"].includes(data.payload?.phase) ? data.payload.phase : "";
+        if (frame.dataset.phase !== "finished") delete frame.dataset.received;
+      } else if (data.type === "shenke.timer.demonstrate" && typeof id === "string" && moves?.names([id]).length) {
+        moves.show(id, frame);
+      } else if (data.type === "shenke.timer.record" && id && frame.dataset.received === id &&
+        frame.dataset.phase === "finished" && findTimerSessionById(id)) {
+        openTimerSessionTrainingDraft({dataset: {sessionId:id}});
+      }
+      return;
+    }
     if (![
       "shenke.timerSession.completed",
       "shenke.timerSession.finished"
@@ -468,8 +485,18 @@
     if (data.source && data.source !== "home-training-timer") return;
     if (!isTrustedTimerMessageOrigin(event.origin)) return;
     const session = data.payload || data.timerSession || data.session;
+    if (frame && !activeFrame) return;
+    if (session?.completion === "in_progress") return;
     const accepted = await acceptTimerSessionFromTimer(session);
     if (!accepted) return;
+    if (activeFrame && frame.isConnected && session?.id) {
+      const received = findTimerSessionById(session.id);
+      frame.dataset.received = session.id;
+      frame.contentWindow.postMessage({
+        type: "shenke.timer.received",
+        payload: {id:session.id, draftable: Boolean(received && getTimerSessionHandling(received).action === "draftable")}
+      }, event.origin);
+    }
     scheduleTimerSessionCloudRefresh();
   }
 
@@ -498,6 +525,7 @@
     const session = normalizeTimerSessionData(rawSession);
     if (!session) return false;
     const existing = findTimerSessionById(session.id);
+    if (existing) return true;
     const envelope = makeSharedEnvelope("timer_sessions", session, existing);
     if (!envelope) return false;
     envelope.syncState = "clean";
@@ -551,7 +579,7 @@
     return {
       schemaVersion: SHARED_SCHEMA_VERSION,
       contractVersion: SHARED_CONTRACT_VERSION,
-      workouts: seedWorkouts(),
+      workouts: [],
       bodyMetrics: [],
       records: createEmptySharedRecords()
     };
@@ -1046,7 +1074,7 @@
       id: data.id || makePlanAdjustmentId(data, toSnapshotInput),
       date: data.date,
       targetDailyPlanItemId: data.targetDailyPlanItemId || data.target_daily_plan_item_id || null,
-      adjustedAt: data.adjustedAt || data.adjusted_at || new Date().toISOString(),
+      adjustedAt: data.adjustedAt || data.adjusted_at || data.updatedAt || data.updated_at || new Date().toISOString(),
       adjustedBy: data.adjustedBy || data.adjusted_by || "coach",
       reason: data.reason || "",
       fromSnapshot: normalizePlanSnapshotData(data.fromSnapshot || data.from_snapshot || {}, data.date),
@@ -1557,18 +1585,6 @@
     return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  function seedWorkouts() {
-    return SEED_WORKOUTS.map((item) => normalizeWorkout({
-      id: makeId(),
-      source: "import",
-      fatigue: "normal",
-      pain: { calf: 0, back: 0, wrist: 0, outerThigh: 0 },
-      createdAt: `${item.date}T12:00:00.000Z`,
-      updatedAt: `${item.date}T12:00:00.000Z`,
-      ...item
-    }));
-  }
-
   function normalizeWorkouts(workouts) {
     if (!Array.isArray(workouts)) return [];
     return workouts.map(normalizeWorkout).filter(Boolean).sort((a, b) => a.date.localeCompare(b.date));
@@ -1636,6 +1652,7 @@
   }
 
   function render() {
+    moves?.beforeRender();
     const liveForms = captureLiveForms();
     if (!state.ready) {
       app.innerHTML = `
@@ -1648,19 +1665,49 @@
       return;
     }
 
-    app.innerHTML = `
-      <div class="workspace">
-        ${renderSideNav()}
-        <main class="workspace-main" id="main-content" tabindex="-1" ${state.detailOpen ? "aria-hidden=\"true\" inert" : ""}>
-          ${renderActiveTab()}
-        </main>
-        ${state.message ? `<div class="toast-message" role="status">${escapeHtml(state.message)}</div>` : ""}
-        ${state.detailOpen ? renderDateDrawer() : ""}
-      </div>
-    `;
-    bindEvents();
-    manageDateDrawerFocus();
-    restoreLiveForms(liveForms);
+    const previous = app.querySelector(".workspace-main");
+    const top = previous?.dataset.page === state.activeTab ? previous.scrollTop : 0;
+    const restoreCoach = coach?.captureView();
+    const panel = state.activeTab !== "settings" && coach ? coach.workspace() : "";
+    const toast = state.message ? `<div class="toast-message" role="status">${escapeHtml(state.message)}</div>` : "";
+    const expandTimer = state.activeTab === "timer" && state.timerExpanded && !state.coachFocus;
+    const shell = ["workspace", state.coachFocus && "coach-full", state.coachDetails && "coach-details",
+      expandTimer && "timer-expanded"].filter(Boolean).join(" ");
+    const timer = app.querySelector("[data-timer-frame]");
+    // Keeping the iframe connected preserves the independent timer during chat and sync.
+    if (state.activeTab === "timer" && (state.timerFrameUrl || !moves) && timer && timer.getAttribute("src") === (state.timerFrameUrl || buildTimerUrl())) {
+      const workspace = app.querySelector(".workspace");
+      workspace.className = shell;
+      workspace.querySelector(".side-nav").outerHTML = renderSideNav();
+      const toggle = workspace.querySelector("[data-timer-expand]");
+      toggle.textContent = state.timerExpanded ? "显示教练" : "展开计时器";
+      toggle.setAttribute("aria-pressed", String(state.timerExpanded));
+      workspace.querySelector(".toast-message")?.remove();
+      if (toast) workspace.insertAdjacentHTML("beforeend", toast);
+      if (panel) {
+        workspace.querySelector(".coach-panel").outerHTML = panel;
+        coach.bind(workspace.querySelector(".coach-panel"));
+      }
+      bindNavigation(workspace.querySelector(".side-nav"));
+    } else {
+      app.innerHTML = `
+        <div class="${shell}">
+          ${renderSideNav()}
+          <main class="workspace-main" id="main-content" data-page="${state.activeTab}" tabindex="-1" ${state.detailOpen ? 'aria-hidden="true" inert' : ""}>
+            ${renderActiveTab()}
+          </main>
+          ${panel}
+          ${toast}
+          ${state.detailOpen ? renderDateDrawer() : ""}
+        </div>
+      `;
+      bindEvents();
+      const main = app.querySelector(".workspace-main");
+      if (main) main.scrollTop = top;
+      manageDateDrawerFocus();
+      restoreLiveForms(liveForms);
+    }
+    restoreCoach?.();
     scheduleMessageDismiss();
   }
 
@@ -1732,8 +1779,9 @@
     const tabs = ["today", "calendar", "timer", "plan", "data"];
     return `
       <aside class="side-nav" aria-label="主导航" ${state.detailOpen ? "aria-hidden=\"true\" inert" : ""}>
-        <a class="skip-link" href="#main-content">跳转到内容</a>
-        <button type="button" class="nav-brand" data-tab="today" aria-label="身刻，返回今日">身刻</button>
+        <a class="skip-link" href="${state.coachFocus ? "#coach-panel" : "#main-content"}">跳转到内容</a>
+        ${coach && !state.coachFocus && state.activeTab !== "settings" ? '<a class="skip-link skip-coach" href="#coach-panel">跳转到教练对话</a>' : ""}
+        <button type="button" class="nav-brand" data-tab="today" aria-label="身刻，返回今日"><svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 28C-7 14 5-1 16 8C28-1 39 14 16 28" fill="#ff773f"/><path d="M1 16H10L13 12L17 20L20 16H24" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>身刻</button>
         <nav class="side-tabs">
           ${tabs.map((id) => renderSideTab(id)).join("")}
         </nav>
@@ -1746,8 +1794,9 @@
 
   function renderSideTab(id, extraClass = "") {
     const item = APP_ICON_META[id];
+    const active = id === (state.coachFocus ? "plan" : state.activeTab);
     return `
-      <button type="button" class="side-tab ${extraClass} ${state.activeTab === id ? "active" : ""}" ${state.activeTab === id ? 'aria-current="page"' : ""} data-tab="${id}" title="${item.label}">
+      <button type="button" class="side-tab ${extraClass} ${active ? "active" : ""}" ${active ? 'aria-current="page"' : ""} data-tab="${id}" title="${item.label}">
         ${uiIcon(item.icon)}
         <span>${escapeHtml(item.label)}</span>
       </button>
@@ -1781,12 +1830,13 @@
     `;
   }
 
-  function renderPageHead(title) {
+  function renderPageHead(title, action = "") {
     return `
       <div class="page-head">
         <div class="page-title-group">
           <h1>${escapeHtml(title)}</h1>
         </div>
+        ${action}
         <button type="button" class="page-status" data-tab="settings">${uiIcon("refresh-cw")}<span>${escapeHtml(getSyncLabel())}</span></button>
       </div>
     `;
@@ -1794,6 +1844,8 @@
 
   // Icons are vendored Feather 4.29.2 assets; no runtime CDN or icon framework.
   function uiIcon(name) {
+    if (name === "fatigue") return '<svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M12 2C9 6 5 10 5 14a7 7 0 0 0 14 0c0-4-4-8-7-12Z"/><path stroke-linecap="round" d="M9 15c0 1 .8 2 2 2.3"/></svg>';
+    if (name === "conversation") return `<svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17a9 9 0 1 1 7 4 10 10 0 0 1-4-1l-5 2 2-5Z"/><path d="M8 10h8m-8 4h5"/></svg>`;
     return `<img class="ui-icon" src="assets/icons/feather/${name}.svg" alt="" aria-hidden="true" width="24" height="24">`;
   }
 
@@ -1806,14 +1858,10 @@
   }
 
   function renderPlanWorkspace() {
-    const section = state.planSection;
-    return `<section class="content-page plan-page">${renderPageHead("计划与复盘")}
-      <nav class="workspace-segments" aria-label="计划与复盘">
-        <button type="button" data-plan-section="coach" aria-pressed="${section === "coach"}">身刻教练</button>
-        <button type="button" data-plan-section="plan" aria-pressed="${section === "plan"}">计划收件箱</button>
-        <button type="button" data-plan-section="feedback" aria-pressed="${section === "feedback"}">复盘资料</button>
-      </nav>
-      ${section === "coach" ? coach.workspace() : panel(section === "plan" ? "计划草案" : "复盘资料", section === "plan" ? "粘贴计划，校验并预览后确认。" : "汇总近期事实，复制给你的规划助手。", renderSettingsSection(section))}
+    return `<section class="content-page plan-page">
+      ${renderPageHead("目标与方案", moves?.library)}
+      <button type="button" class="back-to-coach" data-coach-action="chat">返回对话${uiIcon("arrow-right")}</button>
+      ${coach.contextPanel()}
     </section>`;
   }
 
@@ -1828,33 +1876,24 @@
     const source = actual ? "实际记录" : formal ? "正式计划" : guidance.coach ? "教练建议" : "本地建议";
     const minutes = actual ? (actual.durationSec == null ? null : actual.durationSec / 60) : (formal ? guidance.estimatedMinutes : guidance.minutes);
     const note = actual ? "今天的训练情况已确认。" : formal ? (guidance.notes || "按自己的节奏，查看今天的安排。")
-      : guidance.coach ? guidance.reasons[0] : "来自本地规则，尚未确认今日情况。";
+      : guidance.coach ? guidance.reasons[0] : "可按今天的体感调整时长。";
     return `<section class="today-page" aria-labelledby="today-title">
-      <div class="today-main">
-        <header class="today-heading"><h1 id="today-title">今天，状态如何？</h1><p>${escapeHtml(dateLabel)} · 按自己的节奏来</p></header>
-        <div class="today-content-grid">
-          <section class="today-trend" aria-labelledby="today-trend-title">${renderTodayTrend()}</section>
-          <section class="today-guidance" aria-label="今日有效指导">
-            <span class="guidance-source">${source}</span><h2>${escapeHtml(title)}</h2>
-            ${minutes != null ? `<p class="guidance-duration">${actual ? "实际" : "约"} ${formatNumber(minutes, 0)} 分钟</p>` : ""}
-            <p class="guidance-note">${escapeHtml(note)}</p>
-            <img class="today-walker" src="assets/illustrations/today-walk.png" alt="" aria-hidden="true" width="1024" height="1536">
-            <button type="button" class="primary today-record" data-today-edit="training">${actual ? "查看今日记录" : "记录今日情况"}${uiIcon("arrow-right")}</button>
-          </section>
-          <section class="today-shortcuts" aria-labelledby="quick-title"><h2 id="quick-title">常用记录</h2>
-            <div class="quick-grid">
-              <button type="button" class="quick-action" data-date="${date}"><span class="quick-icon">${uiIcon("sunrise")}</span><span><strong>晨起状态</strong><small>查看身体感受</small></span></button>
-              <button type="button" class="quick-action" data-today-edit="status"><span class="quick-icon">${uiIcon("sliders")}</span><span><strong>身体测量</strong><small>体重、体脂与围度</small></span></button>
-              <button type="button" class="quick-action" data-tab="calendar"><span class="quick-icon">${uiIcon("calendar")}</span><span><strong>训练日历</strong><small>回看实际记录</small></span></button>
-              <button type="button" class="quick-action" data-tab="timer"><span class="quick-icon">${uiIcon("layers")}</span><span><strong>训练方案</strong><small>查看可用方案</small></span></button>
-            </div>
-          </section>
-          <section class="today-review" aria-labelledby="review-title"><h2 id="review-title">每日简评</h2>
-            ${coach?.summary(date) || ""}
-          </section>
-        </div>
-      </div>
-      ${renderTodayJournal(date, dateLabel, actual)}
+      <header class="today-heading">
+        <div><h1 id="today-title">今日</h1><button type="button" class="today-date" data-date="${date}">${escapeHtml(dateLabel)}${uiIcon("calendar")}</button></div>
+        <div>${moves?.library || ""}<button type="button" class="page-status" data-tab="settings">${uiIcon("refresh-cw")}<span>${escapeHtml(getSyncLabel())}</span></button></div>
+      </header>
+      <section class="today-guidance" aria-label="今日有效指导">
+        <div class="guidance-source">${source}${actual ? " · " + escapeHtml(getStatusLabel(actual.status,actual.type)) : " · 尚未确认"}</div>
+        <h2>${escapeHtml(title)}</h2>
+        ${minutes != null ? `<p class="guidance-duration">${uiIcon("clock")}${actual ? "实际" : "约"} ${formatNumber(minutes, 0)} 分钟</p>` : ""}
+        <p class="guidance-note">${escapeHtml(note)}</p>
+        ${!actual && formal ? moves?.links(guidance.movementIds) || "" : ""}
+        <span class="readiness-orb" aria-hidden="true"></span>
+        <button type="button" class="primary today-record" data-today-edit="training">${actual ? "查看今日记录" : "记录今日情况"}${uiIcon("arrow-right")}</button>
+      </section>
+      <button type="button" class="today-talk" data-open-coach="${date}">和教练聊聊${uiIcon("arrow-right")}</button>
+      ${renderTodayJournal(date)}
+      <section class="today-trend" aria-labelledby="today-trend-title">${renderTodayTrend()}</section>
     </section>`;
   }
 
@@ -1868,27 +1907,35 @@
     const records = [...new Set(state.bodyMetrics.map(item => item.date))].filter(day => day >= start && day <= date)
       .sort().map(getMetricByDate).filter(item => Number.isFinite(item?.[key]));
     const latest = records.at(-1);
-    let chart = `<div class="today-trend-empty"><p>最近 7 天还没有${label}记录</p><button type="button" class="subtle" data-today-edit="status">记录身体测量${uiIcon("arrow-right")}</button></div>`;
+    let chart = `<div class="today-trend-empty"><p>最近 7 天还没有${label}记录</p><button type="button" class="subtle" data-today-edit="status" data-measure-key="${key}">记录${label}${uiIcon("arrow-right")}</button></div>`;
     if (latest) {
       const values = records.map(item => item[key]);
       const low = Math.min(...values), high = Math.max(...values), range = Math.max(high - low, 0.2);
-      const points = records.map(item => ({ x: 12 + (parseIsoDate(item.date) - parseIsoDate(start)) / 86400000 / 6 * 352, y: 22 + (high - item[key]) / range * 116, item }));
-      const coords = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-      chart = `<svg class="today-chart" viewBox="0 0 420 190" role="img" aria-label="${label}，最近7天${records.length}次记录，最新${latest[key]}${unit}">
+      const points = records.map(item => ({
+        x: (parseIsoDate(item.date) - parseIsoDate(start)) / 86400000 / 6 * 100,
+        y: (high - item[key]) / range * 100, item
+      }));
+      const coords = points.map(p => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(" ");
+      // Scale only the data paths. Labels and points stay legible at any column width.
+      chart = `<svg class="today-chart" role="img" aria-label="${label}，最近7天${records.length}次记录，最新${latest[key]}${unit}">
         <defs><linearGradient id="today-chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#dce6ce" stop-opacity=".7"/><stop offset="100%" stop-color="#fffdf9" stop-opacity="0"/></linearGradient></defs>
-        ${points.length > 1 ? `<polygon class="today-chart-area" points="${points[0].x},157 ${coords} ${points.at(-1).x},157"/><polyline class="today-chart-line" points="${coords}"/>` : ""}
-        ${points.map(p => `<circle class="today-chart-dot" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5"><title>${escapeHtml(p.item.date)}：${p.item[key]} ${unit}</title></circle>`).join("")}
-        ${[high, high - range / 2, high - range].map((tick, i) => `<text class="today-chart-axis" x="386" y="${27 + i * 58}">${formatNumber(tick, 1)}</text>`).join("")}
-        <text class="today-chart-axis" x="0" y="182">${formatShortDate(start)}</text><text class="today-chart-axis" x="364" y="182" text-anchor="end">${formatShortDate(date)}</text>
+        ${[high, high - range / 2, high - range].map((tick, i) => `<line x2="100%" y1="${50*i}%" y2="${50*i}%" stroke="#e2e8db" stroke-dasharray="4 4"/>
+          <text class="today-chart-axis" x="100%" dx="14" y="${50*i}%" dy="5">${formatNumber(tick, 1)}</text>`).join("")}
+        ${points.length > 1 ? `<svg viewBox="0 0 100 100" preserveAspectRatio="none" overflow="visible">
+          <polygon class="today-chart-area" points="${points[0].x},100 ${coords} ${points.at(-1).x},100"/>
+          <polyline class="today-chart-line" vector-effect="non-scaling-stroke" points="${coords}"/>
+        </svg>` : ""}
+        ${points.map(p => `<circle class="today-chart-dot" cx="${p.x}%" cy="${p.y}%" r="5"><title>${escapeHtml(p.item.date)}：${p.item[key]} ${unit}</title></circle>`).join("")}
+        ${Array.from({length:7}, (_, i) => `<text class="today-chart-axis chart-day" x="${100*i/6}%" y="100%" dy="26" text-anchor="middle">${formatShortDate(dateToISO(addCalendarDays(parseIsoDate(start), i)))}</text>`).join("")}
       </svg>${points.length === 1 ? `<p class="chart-caption">目前 1 次记录；再次记录后显示连线。</p>` : ""}`;
     }
     return `<div class="today-section-heading"><h2 id="today-trend-title">身体趋势</h2><span>近 7 天</span></div>
       <div class="today-trend-toolbar"><div class="metric-tabs" role="group" aria-label="身体趋势指标">${Object.entries(metrics).map(([id, item]) => `<button type="button" data-today-metric="${id}" aria-pressed="${id === key}">${item[0]}</button>`).join("")}</div>
-      <p class="today-latest">${latest ? `${formatNumber(latest[key], 1)} <small>${unit}</small>` : `<span>未记录</span>`}</p></div>${chart}
+      <p class="today-latest">${latest ? `${formatNumber(latest[key], 1)} <small>${unit}</small>` : ""}</p></div>${chart}
       ${latest && latest.date !== date ? `<p class="chart-caption">最近记录：${escapeHtml(latest.date)}</p>` : ""}`;
   }
 
-  function renderTodayJournal(date, dateLabel, actual) {
+  function renderTodayJournal(date) {
     const morning = getMorningCheckinForDate(date);
     const metric = getMetricByDate(date);
     const missing = "未记录";
@@ -1899,18 +1946,20 @@
     const pain = morning ? (Array.isArray(morning.pain) ? morning.pain.length ? morning.pain.map(item => `${labels[item.region] || "其他"} ${item.severity}/5`).join("、") : "无不适" : missing)
       : legacyPain.length ? legacyPain.map(([key, value]) => `${legacyLabels[key] || key} ${PAIN_LEVELS.find(item => item.value === value)?.label || value}`).join("、") : missing;
     const sleep = morning ? morning.sleepDurationMinutes != null ? `${formatNumber(morning.sleepDurationMinutes / 60, 1)} 小时` : morning.sleepQuality != null ? `感受 ${scale(morning.sleepQuality)}` : missing : SLEEP_META[metric?.sleepQuality] || missing;
-    const measured = [ ["weightKg", "kg"], ["bodyFatPct", "%"], ["waistCm", "cm"], ["muscleKg", "kg"] ].filter(([key]) => metric?.[key] != null).map(([key, unit]) => `${formatNumber(metric[key], 1)} ${unit}`).join(" · ");
-    const rows = [
+    const feelings = [
       ["moon", "睡眠", sleep], ["zap", "精力", scale(morning ? morning.energy : metric?.energy)],
-      ["battery", "疲劳", morning ? scale(morning.fatigue) : FATIGUE_META[metric?.fatigue] || missing],
-      ["activity", "不适", pain], ["sliders", "身体测量", measured || missing], ["check-circle", "今日情况", actual ? getStatusLabel(actual.status, actual.type) : "尚未确认"]
+      ["fatigue", "疲劳", morning ? scale(morning.fatigue) : FATIGUE_META[metric?.fatigue] || missing],
+      ["activity", "身体感受", pain]
     ];
-    return `<aside class="today-journal" aria-labelledby="journal-title"><h2 id="journal-title">今日身体记录</h2><p class="journal-date">${escapeHtml(dateLabel)}</p>
-      <ol class="journal-list">${rows.map(([icon, label, value]) => `<li><span class="journal-icon">${uiIcon(icon)}</span><div><span class="journal-label">${label}</span><strong class="${value === missing ? "is-missing" : ""}">${escapeHtml(value)}</strong></div></li>`).join("")}</ol>
+    const recorded = feelings.some(([, , value]) => value !== missing);
+    return `<section class="today-journal" aria-labelledby="journal-title">
+      <div class="today-section-heading"><h2 id="journal-title">身体状态</h2>
+        <button type="button" class="journal-action" data-today-edit="status">${uiIcon("edit-2")}${morning ? "补充测量" : recorded ? "编辑状态" : "记录状态"}</button>
+      </div>
+      ${recorded ? `<ul class="journal-list">${feelings.map(([icon, label, value]) => `<li><span class="journal-label">${uiIcon(icon)}${label}</span><strong class="${value === missing ? "is-missing" : ""}">${escapeHtml(value)}</strong></li>`).join("")}</ul>`
+        : `<p class="journal-empty">睡眠、精力、疲劳和不适还未记录。</p>`}
       ${morning ? `<p class="journal-note">手机晨起状态只读 · 测量可在网页编辑</p>` : ""}
-      <button type="button" class="subtle journal-action" data-today-edit="status">${uiIcon("edit-2")}${morning ? "补充身体测量" : "补充身体状态"}</button>
-      <button type="button" class="journal-sync" data-tab="settings">${uiIcon("refresh-cw")}${escapeHtml(getSyncLabel())}</button>
-    </aside>`;
+    </section>`;
   }
 
   function panel(title, subtitle, body, action = "", className = "") {
@@ -1933,10 +1982,10 @@
     const current = SETTINGS_SECTION_META[section];
     return `
       <section class="content-page settings-page">
-        ${renderPageHead("设置")}
+        <h1 class="settings-heading">设置</h1>
         <div class="settings-shell">
           <nav class="settings-section-tabs" aria-label="设置分类">
-            ${Object.entries(SETTINGS_SECTION_META).filter(([id]) => !["plan", "feedback"].includes(id)).map(([id, item]) => `
+            ${Object.entries(SETTINGS_SECTION_META).map(([id, item]) => `
               <button type="button" class="settings-section-tab ${section === id ? "active" : ""}" data-settings-section="${id}">
                 <strong>${escapeHtml(item.label)}</strong>
                 <span>${escapeHtml(item.hint)}</span>
@@ -1952,8 +2001,7 @@
   }
 
   function renderSettingsSection(section) {
-    if (section === "plan") return renderPlanPatchPanel();
-    if (section === "feedback") return renderFeedbackExportPanel();
+    if (section === "coach") return coach.preferencesPanel();
     if (section === "local") return renderDataPanel();
     return renderSyncPanel();
   }
@@ -1963,18 +2011,22 @@
       <section class="content-page data-page">
         ${renderPageHead("数据")}
         <div class="data-grid-layout">
-          <div class="data-column data-trend-grid ${hasAnyEmptyBodyTrend() ? "has-empty-trends" : ""}">
+          <div class="data-column data-trend-grid">
+            ${["weightKg", "waistCm", "bodyFatPct", "muscleKg"].every(k => !getBodyTrendRecords(k).length) ?
+              `<section class="measure-start"><h2>身体趋势</h2><p>记录体重、腰围、体脂或肌肉量后，就能在这里看变化。</p>
+              <button type="button" class="subtle" data-today-edit="status">记录身体测量 ${uiIcon("arrow-right")}</button></section>` : ""}
             ${renderDataTrendPanel("体重趋势", "最近体重记录", "weightKg", renderWeightTrend)}
             ${renderDataTrendPanel("腰围趋势", "最近腰围记录", "waistCm", renderWaistTrend)}
             ${renderDataTrendPanel("体脂率趋势", "最近体脂记录", "bodyFatPct", renderBodyFatTrend)}
             ${renderDataTrendPanel("肌肉量趋势", "最近肌肉量记录", "muscleKg", renderMuscleTrend)}
           </div>
           <div class="data-column data-side-stack">
-            ${panel("记录概览", "最近训练节奏", renderOverview())}
+            ${state.workouts.length ? panel("记录概览", "最近训练节奏", renderOverview()) : ""}
             ${panel(
               "最近记录",
-              "只显示最近 10 条",
-              renderRecordList(recentWorkouts(10), "recent-record-list"),
+              state.workouts.length > 10 ? "只显示最近 10 条" : "",
+              state.workouts.length ? renderRecordList(recentWorkouts(10), "recent-record-list") :
+                `<div class="measure-start"><p>尚未记录训练或休息。</p><button type="button" class="subtle" data-today-edit="training">记录今日情况 ${uiIcon("arrow-right")}</button></div>`,
               `<button type="button" class="subtle panel-action" data-action="open-all-records">全部记录</button>`
             )}
           </div>
@@ -2002,18 +2054,71 @@
     `;
   }
 
+  // Keep the independent timer unloaded until the user starts it. Inspecting
+  // today's movements neither starts a timer nor creates an execution record.
+  function renderPendingTraining() {
+    const pending = getAllTimerSessions().filter(item => getTimerSessionHandling(item).action === "draftable");
+    if (!pending.length) return "";
+    return `<section class="training-pending"><h2>待补训练记录</h2>
+      ${pending.map((item,index) => {
+        const session = item.data || item;
+        return `${index === 3 ? '<details><summary>更多待补记录</summary>' : ""}<button type="button" data-action="draft-timer-session-training" data-session-id="${escapeHtml(session.id)}"><span>${escapeHtml(getTimerSessionTitle(session))} · ${escapeHtml(session.date)}</span>补充记录 →</button>`;
+      }).join("")}
+      ${pending.length > 3 ? "</details>" : ""}
+    </section>`;
+  }
+
+  function renderTrainingHome() {
+    const date = todayISO();
+    const actual = getWorkoutByDate(date);
+    const plan = getEffectivePlanForDate(date)?.data;
+    const day = actual || plan || getRecommendation(date);
+    const minutes = actual ? (actual.durationSec == null ? null : actual.durationSec / 60) : plan ? plan.estimatedMinutes : day.minutes;
+    const title = actual ? TYPE_META[actual.type]?.label || "今日记录" : day.title || TYPE_META[day.type]?.label || "今日安排";
+    const routines = getRoutineLibraryEntries().filter(row => canExecuteCachedRoutine(row.id));
+    const scheduled = !actual && plan && routines.find(r => r.id === plan.routineId);
+    const demos = !actual && plan ? moves.links(plan.movementIds) || moves.steps(scheduled?.data.steps) : "";
+    return `<section class="training-home">
+      ${renderPageHead("训练", moves.library)}
+      ${renderPendingTraining()}
+      <div class="training-current">
+        <small>${actual ? "今日记录" : plan ? "正式计划" : day.coach ? "教练建议" : "本地建议"}</small>
+        <h2>${escapeHtml(title)}</h2>
+        ${minutes > 0 ? `<p>${actual ? "实际" : "约"} ${formatNumber(minutes, 0)} 分钟</p>` : ""}
+        ${demos}
+        <div class="training-actions">
+          ${scheduled ? '<button class="primary" type="button" data-start-day>开始今日方案</button>' : ""}
+          ${!actual && plan?.movementIds?.length && !scheduled ? '<button type="button" data-guided-plan>问教练怎么练</button>' : ""}
+          <button type="button" data-start-timer>打开计时器</button>
+          <button type="button" data-today-edit="training">${actual ? "查看记录" : "记录今日情况"}</button>
+        </div>
+      </div>
+      <h2>训练方案</h2>
+      ${routines.length ? routines.map(({id, data}) => `<article>
+        <button type="button" data-start-routine="${escapeHtml(id)}"><b>${escapeHtml(data.title)}</b>
+          <span>${data.steps.length} 个动作　→</span></button>
+        ${moves.steps(data.steps)}
+      </article>`).join("") : `<p>还没有可计时的方案。可以先在动作库看示范，或请教练安排今天的训练。</p>
+        <button type="button" data-open-coach="${date}">和教练聊聊 ${uiIcon("arrow-right")}</button>`}
+    </section>`;
+  }
+
   function renderTimerPage() {
+    if (!state.timerFrameUrl && moves) return renderTrainingHome();
     const src = state.timerFrameUrl || buildTimerUrl();
     return `
       <section class="timer-embed-page" aria-label="计时器">
-        ${renderPageHead("计时器")}
+        <div class="timer-toolbar">
+          <button type="button" data-close-timer><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>返回方案</button>
+          <button type="button" data-timer-expand aria-pressed="${state.timerExpanded}">${state.timerExpanded ? "显示教练" : "展开计时器"}</button>
+        </div>
         <iframe
           data-timer-frame
           class="timer-embed-frame"
           src="${escapeHtml(src)}"
           title="计时器"
           loading="eager"
-          allow="wake-lock; fullscreen"
+          allow="screen-wake-lock; fullscreen; autoplay"
         ></iframe>
       </section>
     `;
@@ -2134,30 +2239,6 @@
     `;
   }
 
-  function renderFeedbackExportPanel() {
-    const output = state.feedbackExport;
-    const generated = output ? `已生成 ${output.period.from} - ${output.period.to}` : "选择时间范围后生成";
-    return `
-      <div class="feedback-export">
-        <div class="feedback-controls">
-          <label>
-            <span>范围</span>
-            <select data-feedback-range>
-              ${[7, 14, 30].map((days) => `<option value="${days}" ${state.feedbackDays === days ? "selected" : ""}>最近 ${days} 天</option>`).join("")}
-            </select>
-          </label>
-          <div class="button-row settings-actions feedback-action-row">
-            <button type="button" class="primary" data-action="generate-feedback">生成摘要</button>
-            <button type="button" data-action="copy-feedback" ${output ? "" : "disabled"}>复制</button>
-            <button type="button" data-action="download-feedback" ${output ? "" : "disabled"}>下载</button>
-          </div>
-        </div>
-        <p class="feedback-status">${escapeHtml(generated)}</p>
-        <textarea class="feedback-output" readonly placeholder="生成后可复制给训练计划对话。">${output ? escapeHtml(output.text) : ""}</textarea>
-      </div>
-    `;
-  }
-
   function renderWeightTrend() {
     return renderBodyTrend({
       key: "weightKg",
@@ -2177,13 +2258,8 @@
       .slice(-30);
   }
 
-  function hasAnyEmptyBodyTrend() {
-    return ["weightKg", "waistCm", "bodyFatPct", "muscleKg"].some((key) => !getBodyTrendRecords(key).length);
-  }
-
   function renderDataTrendPanel(title, subtitle, key, renderTrend) {
-    const className = getBodyTrendRecords(key).length ? "trend-panel has-data" : "trend-panel is-empty";
-    return panel(title, subtitle, renderTrend(), "", className);
+    return getBodyTrendRecords(key).length ? panel(title, "", renderTrend(), "", "trend-panel has-data") : "";
   }
 
   function renderWaistTrend() {
@@ -2780,7 +2856,8 @@
       if (date === state.selectedDate) classes.push("selected");
       const showIcon = entry && ["actual", "plan", "adjustment"].includes(entry.kind);
       cells.push(`
-        <button type="button" class="${classes.join(" ")}" data-date="${date}">
+        <button type="button" class="${classes.join(" ")}" data-date="${date}" ${date === todayISO() ? 'aria-current="date"' : ""}
+          aria-label="${escapeHtml([date,entry?.marker,entry?.text].filter(Boolean).join("，"))}">
           <span class="day-head">
             <span class="day-date">
               <span class="day-number">${day}</span>
@@ -2791,7 +2868,7 @@
           ${entry ? `
             <span class="day-content ${showIcon ? "" : "text-only"}">
               ${showIcon ? renderTypeIcon(entry.type, "day-type-icon") : ""}
-              <span class="day-kind">${escapeHtml(entry.text)}</span>
+              <span class="day-kind" data-short="${escapeHtml(entry.type === "indoorCardio" ? "有氧" : TYPE_META[entry.type]?.label || entry.text)}">${escapeHtml(entry.text)}</span>
             </span>
           ` : ""}
         </button>
@@ -2808,7 +2885,7 @@
         <div class="calendar-tools">
           <div class="month-switcher">
             <button type="button" class="subtle" data-action="month-prev" aria-label="上个月">‹</button>
-            <div class="calendar-title">${year}-${pad(month)}</div>
+            <div class="calendar-title">${year} 年 ${month} 月</div>
             <button type="button" class="subtle" data-action="month-next" aria-label="下个月">›</button>
           </div>
           <div class="calendar-legend">
@@ -2849,7 +2926,9 @@
 
     if (hasActualRecords) {
       sections.push(renderLayerSection("正式训练记录", records.map(renderRecordCard).join("")));
-      if (date <= todayISO() && coach) sections.push(renderLayerSection("每日简评", coach.summary(date)));
+    }
+    if (coach && (hasActualRecords || date >= todayISO())) {
+      sections.push(renderLayerSection("身刻教练", coach.summary(date)));
     }
 
     if (visibleTimerSessions.length) {
@@ -2895,6 +2974,7 @@
           <span class="tag">计划</span>
         </div>
         ${details ? `<p>${escapeHtml(details)}</p>` : ""}
+        ${moves?.links(data.movementIds) || ""}
         ${data.goal ? `<p>${escapeHtml(data.goal)}</p>` : ""}
         ${notes ? `<p>${escapeHtml(notes)}</p>` : ""}
         ${canExecuteCachedRoutine(data.routineId) ? `
@@ -2924,6 +3004,7 @@
           <span class="tag">计划</span>
         </div>
         ${details ? `<p>${escapeHtml(details)}</p>` : ""}
+        ${moves?.links(planData.movementIds) || ""}
         ${planData.goal ? `<p>${escapeHtml(planData.goal)}</p>` : ""}
         ${notes ? `<p>${escapeHtml(notes)}</p>` : ""}
         ${canExecuteCachedRoutine(planData.routineId) ? `
@@ -3184,80 +3265,13 @@
           <div class="metric"><strong>${state.bodyMetrics.length}</strong><span>身体记录</span></div>
           <div class="metric"><strong>${Math.ceil(snapshotSize / 1024)}</strong><span>KB 本地数据</span></div>
         </div>
-        <section class="settings-subsection local-data-transfer">
-          <div class="settings-subsection-head">
-            <strong>数据迁移</strong>
-            <span>低频使用，用于备份或换设备。</span>
-          </div>
           <div class="button-row settings-actions local-data-actions">
-            <button type="button" class="primary" data-action="export">导出 JSON</button>
+            <button type="button" class="primary" data-action="export">保存备份</button>
             <label class="file-button">
-              导入 JSON
+              从备份恢复
               <input type="file" accept="application/json,.json" data-action="import">
             </label>
           </div>
-        </section>
-        <section class="settings-subsection settings-danger-zone">
-          <div class="settings-subsection-head">
-            <strong>维护操作</strong>
-            <span>仅用于测试或重建示例数据。</span>
-          </div>
-          <button type="button" class="danger" data-action="restore-seed">恢复种子记录</button>
-        </section>
-      </div>
-    `;
-  }
-
-  function renderPlanPatchPanel() {
-    const preview = state.planPatchPreview;
-    const result = preview && preview.patch ? previewPlanPatch(preview.patch) : null;
-    const invalid = preview && preview.error;
-    return `
-      <div class="plan-patch-panel">
-        <textarea
-          id="plan-patch-input"
-          class="plan-patch-input"
-          rows="7"
-          placeholder="粘贴包含 coach_plan_patch 的 JSON 或 Codex 回复。"
-        >${escapeHtml(state.planPatchText)}</textarea>
-        <div class="button-row settings-actions plan-patch-actions">
-          <button type="button" data-action="parse-plan-patch">校验预览</button>
-          <button type="button" class="primary" data-action="apply-plan-patch" ${result && result.valid ? "" : "disabled"}>确认写入</button>
-          <button type="button" data-action="clear-plan-patch" ${state.planPatchText || preview ? "" : "disabled"}>清空</button>
-        </div>
-        ${invalid ? `<div class="empty-state compact danger-text">${escapeHtml(preview.error)}</div>` : ""}
-        ${result ? renderPlanPatchPreview(result) : `<div class="empty-state compact">草案不会自动生效，必须先预览再确认。</div>`}
-        ${renderRoutineLibrary()}
-      </div>
-    `;
-  }
-
-  function renderPlanPatchPreview(result) {
-    const rows = [
-      ["计划模板", formatPatchCounts(result.planPreview)],
-      ["动作模板", formatPatchCounts(result.routinePreview)],
-      ["日计划", `${formatPatchCounts(result.dailyPreviewCounts)}，跳过 ${result.skippedDailyCount}`],
-      ["计划调整", formatPatchCounts(result.adjustmentPreview)]
-    ];
-    return `
-      <div class="plan-patch-preview">
-        <div class="metric-row compact-metrics">
-          ${rows.map(([label, value]) => `<div class="metric"><strong>${escapeHtml(value)}</strong><span>${escapeHtml(label)}</span></div>`).join("")}
-        </div>
-        ${result.deleteCount ? `<p class="preview-note danger-text">本次将删除 ${result.deleteCount} 条记录，写入前会再次确认。</p>` : ""}
-        ${result.skippedDates.length ? `<p class="preview-note">已有实际训练，不覆盖：${escapeHtml(result.skippedDates.join("、"))}</p>` : ""}
-        ${result.warnings.length ? `<ul class="preview-list">${result.warnings.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : ""}
-        ${result.previewRows.length ? `
-          <div class="preview-timeline">
-            ${result.previewRows.map((item) => `
-              <div class="preview-row ${item.action === "跳过" ? "is-skipped" : ""}">
-                <strong>${escapeHtml(item.id || item.entity)}</strong>
-                <span>${escapeHtml(item.entity)}</span>
-                <em>${escapeHtml(item.reason ? `${item.action}：${item.reason}` : item.action)}</em>
-              </div>
-            `).join("")}
-          </div>
-        ` : ""}
       </div>
     `;
   }
@@ -3327,8 +3341,10 @@
         <div class="routine-library-main">
           <div class="routine-library-title"><strong>${escapeHtml(title)}</strong><span class="routine-lifecycle-tag ${meta.className}">${meta.label}</span></div>
           <span>${escapeHtml(type)}${minutes ? ` · ${minutes} 分` : ""} · ${visibility}</span>
+          ${moves?.steps(data.steps) || ""}
         </div>
         <div class="routine-library-actions">
+          ${lifecycle === "published" && data.timerVisible ? `<button type="button" data-coach-routine="${escapeHtml(envelope.id)}">请教练调整</button>` : ""}
           ${lifecycle === "published" ? `<button type="button" data-action="archive-routine-template" data-routine-id="${escapeHtml(envelope.id)}">停用</button>` : ""}
           ${lifecycle === "archived" ? `<button type="button" data-action="activate-routine-template" data-routine-id="${escapeHtml(envelope.id)}">启用</button>` : ""}
           ${lifecycle !== "deleted" ? `<button type="button" class="danger subtle-danger" data-action="delete-routine-template" data-routine-id="${escapeHtml(envelope.id)}">删除</button>` : ""}
@@ -3339,6 +3355,7 @@
 
   function renderRoutineLibrary() {
     const entries = getRoutineLibraryEntries();
+    if (!entries.length) return `<section><h2>方案库</h2><p>还没有训练方案。同步已有方案后，可以请教练调整动作。</p></section>`;
     const counts = entries.reduce((result, item) => {
       result[getRoutineTemplateLifecycle(item)] += 1;
       return result;
@@ -3348,23 +3365,21 @@
         <div class="settings-subsection-head">
           <div>
             <strong>方案库</strong>
-            <span>按计时器场景整理。现行方案会显示在计时器中；停用和删除的方案保留历史，不会再作为可选流程。</span>
+            <span>停用后保留历史记录。</span>
           </div>
           <div class="routine-library-counts">
             <span>现行 ${counts.published}</span>
             <span>已停用 ${counts.archived}</span>
           </div>
         </div>
-        ${entries.length ? `
-          <div class="routine-library-groups">
-            ${getRoutineLibraryGroups(entries).map((group) => `
-              <section class="routine-library-group">
-                <div class="routine-library-group-head"><strong>${getRoutineSceneLabel(group.scene)}</strong><span>${group.entries.length} 项</span></div>
-                <div class="routine-library-list">${group.entries.map((entry) => renderRoutineLibraryRow(entry, group.entries)).join("")}</div>
-              </section>
-            `).join("")}
-          </div>
-        ` : `<div class="empty-state compact">还没有导入训练方案。</div>`}
+        <div class="routine-library-groups">
+          ${getRoutineLibraryGroups(entries).map((group) => `
+            <section class="routine-library-group">
+              <div class="routine-library-group-head"><strong>${getRoutineSceneLabel(group.scene)}</strong><span>${group.entries.length} 项</span></div>
+              <div class="routine-library-list">${group.entries.map((entry) => renderRoutineLibraryRow(entry, group.entries)).join("")}</div>
+            </section>
+          `).join("")}
+        </div>
       </section>
     `;
   }
@@ -3526,16 +3541,16 @@
               <input type="url" name="apiBase" placeholder="https://api.shenk.top/api" value="${escapeHtml(apiBase)}">
             </label>
             <label>
-              <span>Timer 地址</span>
+              <span>计时器地址</span>
               <input type="url" name="timerUrl" placeholder="https://s2qtech.github.io/home-training-timer/" value="${escapeHtml(timerUrl)}">
             </label>
             <label>
               <span>身刻访问密钥</span>
-              <input type="password" name="token" autocomplete="off" placeholder="Worker SHENK_TOKEN 或 ADMIN_TOKEN" value="${escapeHtml(token)}">
+              <input type="password" name="token" autocomplete="off" placeholder="连接身刻云端的密钥" value="${escapeHtml(token)}">
             </label>
             <label>
               <span>计时器访问密钥</span>
-              <input type="password" name="timerToken" autocomplete="off" placeholder="Worker TIMER_TOKEN，仅本地保存，不进 URL" value="${escapeHtml(timerToken)}">
+              <input type="password" name="timerToken" autocomplete="off" placeholder="仅在本机保存" value="${escapeHtml(timerToken)}">
             </label>
             </div>
             <div class="button-row settings-actions">
@@ -3548,14 +3563,14 @@
         <section class="settings-block sync-status-block">
           <div class="settings-block-head">
             <strong>同步状态</strong>
-            <span>日常只需要使用云端同步。</span>
+            ${!token ? "<span>连接后自动同步</span>" : ""}
           </div>
-          <div class="data-grid sync-metrics">
+          ${token || totalCount || dirtyCount || conflictCount ? `<div class="data-grid sync-metrics">
             <div class="metric"><strong>${dirtyCount}</strong><span>待写入云端</span></div>
             <div class="metric"><strong>${totalCount}</strong><span>共享记录</span></div>
             <div class="metric"><strong>${conflictCount}</strong><span>冲突</span></div>
             <div class="metric"><strong>${escapeHtml(lastSyncAt)}</strong><span>最近云端读写</span></div>
-          </div>
+          </div>` : `<p class="panel-subtitle">首次使用可填写连接信息，或使用已有设备生成的迁移码。</p>`}
           <div class="button-row settings-actions">
             <button type="button" class="primary" data-action="sync-now">云端同步</button>
           </div>
@@ -3601,37 +3616,21 @@
     `;
   }
 
-  function bindEvents() {
-    coach?.bind();
-    app.querySelectorAll("[data-today-metric]").forEach(button => button.addEventListener("click", () => {
-      state.todayMetric = button.dataset.todayMetric;
-      render();
-      app.querySelector(`[data-today-metric="${state.todayMetric}"]`)?.focus();
-    }));
-    app.querySelectorAll("[data-plan-section]").forEach(button => button.addEventListener("click", () => {
-      state.planSection = button.dataset.planSection;
-      render();
-      app.querySelector(`[data-plan-section="${state.planSection}"]`)?.focus();
-    }));
-    app.querySelectorAll("[data-open-feedback]").forEach(button => button.addEventListener("click", () => {
-      state.planSection = "feedback";
-      state.activeTab = "plan";
-      render();
-      app.querySelector("#main-content")?.focus();
-    }));
-    app.querySelectorAll("[data-today-edit]").forEach(button => button.addEventListener("click", () => {
-      const section = button.dataset.todayEdit;
-      openDateDrawer(todayISO());
-      detailReturnAction = section;
-      if (section === "training" && getWorkoutByDate(todayISO())) return;
-      enableSelectedEditorSection(section);
-      app.querySelector(`#${section === "status" ? "status" : "training"}-form input:not([type="hidden"])`)?.focus();
-    }));
-    app.querySelectorAll("[data-tab]").forEach((button) => {
+  function canLeaveTimer() {
+    const phase = app.querySelector("[data-timer-frame]")?.dataset?.phase;
+    return !["running", "paused"].includes(phase) || window.confirm("离开会结束本次计时，已练的时间会保留。现在结束吗？");
+  }
+
+  function bindNavigation(root) {
+    root.querySelectorAll("[data-tab]").forEach((button) => {
       button.addEventListener("click", () => {
-        state.activeTab = button.dataset.tab;
+        if (!["plan","timer"].includes(button.dataset.tab) && !canLeaveTimer()) return;
+        state.coachDetails = false;
+        if (button.dataset.tab !== "plan") state.timerExpanded = false;
+        state.coachFocus = button.dataset.tab === "plan" && !!app.querySelector("[data-timer-frame]");
+        if (!state.coachFocus) state.activeTab = button.dataset.tab;
         if (state.activeTab === "data") state.dataView = "summary";
-        if (state.activeTab === "timer") state.timerFrameUrl = "";
+        if (button.dataset.tab === "timer" && !app.querySelector("[data-timer-frame]")) state.timerFrameUrl = "";
         if (state.activeTab === "settings" && !SETTINGS_SECTION_META[state.settingsSection]) state.settingsSection = "cloud";
         state.detailOpen = false;
         state.editMode = false;
@@ -3639,9 +3638,31 @@
         state.message = "";
         if (["today", "calendar", "records", "data"].includes(state.activeTab)) schedulePassiveCloudRefresh(200);
         render();
-        app.querySelector(`#main-content`)?.focus();
+        const target = button.dataset.tab === "plan" ? ".coach-panel" : "#main-content";
+        app.querySelector(target)?.focus({ preventScroll: true });
+        window.scrollTo?.(0, 0);
       });
     });
+  }
+
+  function bindEvents() {
+    coach?.bind();
+    app.querySelectorAll("[data-today-metric]").forEach(button => button.addEventListener("click", () => {
+      state.todayMetric = button.dataset.todayMetric;
+      render();
+      app.querySelector(`[data-today-metric="${state.todayMetric}"]`)?.focus();
+    }));
+    app.querySelectorAll("[data-today-edit]").forEach(button => button.addEventListener("click", () => {
+      const section = button.dataset.todayEdit;
+      openDateDrawer(todayISO());
+      detailReturnAction = section;
+      if (section === "training" && getWorkoutByDate(todayISO())) return;
+      enableSelectedEditorSection(section);
+      const form = app.querySelector(`#${section === "status" ? "status" : "training"}-form`);
+      const field = button.dataset.measureKey || (section === "status" ? "energy" : "durationMin");
+      (form?.elements.namedItem(field) || form?.querySelector('input:not([type="hidden"])'))?.focus();
+    }));
+    bindNavigation(app);
 
     app.querySelectorAll("[data-settings-section]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -3663,8 +3684,27 @@
       syncForm.addEventListener("submit", handleSyncConfigSubmit);
     }
 
+    app.querySelector("[data-start-day]")?.addEventListener("click", () => {
+      const plan = getEffectivePlanForDate(todayISO())?.data;
+      if (plan?.routineId && !getWorkoutByDate(todayISO())) openTimerUrl(plan);
+    });
+    app.querySelector("[data-start-timer]")?.addEventListener("click", () => openTimerUrl({}));
+    app.querySelectorAll("[data-start-routine]").forEach(button => button.addEventListener("click", () =>
+      openTimerUrl({ routineId: button.dataset.startRoutine })));
+
     const timerFrame = app.querySelector("[data-timer-frame]");
     if (timerFrame) {
+      app.querySelector("[data-close-timer]")?.addEventListener("click", () => {
+        if (!canLeaveTimer()) return;
+        state.timerFrameUrl = "";
+        state.timerExpanded = false;
+        state.coachFocus = false;
+        render();
+      });
+      app.querySelector("[data-timer-expand]")?.addEventListener("click", () => {
+        state.timerExpanded = !state.timerExpanded;
+        render();
+      });
       const sendConfig = () => sendTimerConfigToFrame(timerFrame);
       timerFrame.addEventListener("load", sendConfig);
       [50, 250, 900, 1800].forEach((delay) => window.setTimeout(() => {
@@ -3716,25 +3756,9 @@
       });
     });
 
-    app.querySelectorAll("[data-feedback-range]").forEach((input) => {
-      input.addEventListener("change", () => {
-        state.feedbackDays = clamp(Math.round(toNullableNumber(input.value) || 14), 7, 30);
-        state.feedbackExport = null;
-        render();
-      });
-    });
-
-    const planPatchInput = app.querySelector("#plan-patch-input");
-    if (planPatchInput) {
-      planPatchInput.addEventListener("input", () => {
-        state.planPatchText = planPatchInput.value;
-        state.planPatchPreview = null;
-      });
-    }
-
     app.querySelectorAll("[data-date]").forEach((button) => {
       button.addEventListener("click", () => openDateDrawer(button.dataset.date));
-      button.addEventListener("keydown", (event) => handleCalendarKeydown(event, button.dataset.date));
+      if (button.classList.contains("day-cell")) button.addEventListener("keydown", (event) => handleCalendarKeydown(event, button.dataset.date));
     });
 
     const calendarArea = app.querySelector("[data-calendar-area]");
@@ -3798,19 +3822,12 @@
     bindAction("enable-edit-status", () => enableSelectedEditorSection("status"));
     bindAction("cancel-edit", cancelSelectedEdit);
     bindAction("delete-date", deleteSelectedDate);
-    bindAction("restore-seed", restoreSeed);
     bindAction("select-timer-session", selectTimerSession);
     bindAction("draft-timer-session-training", openTimerSessionTrainingDraft);
     bindAction("open-timer-plan", openTimerFromPlan);
     bindAction("open-timer-adjustment", openTimerFromAdjustment);
     bindAction("open-all-records", openAllRecords);
     bindAction("back-to-data", backToDataSummary);
-    bindAction("generate-feedback", generateFeedbackExport);
-    bindAction("copy-feedback", copyFeedbackExport);
-    bindAction("download-feedback", downloadFeedbackExport);
-    bindAction("parse-plan-patch", parsePlanPatchFromInput);
-    bindAction("apply-plan-patch", applyPlanPatchFromPreview);
-    bindAction("clear-plan-patch", clearPlanPatchInput);
     bindAction("activate-routine-template", (button) => setRoutineTemplateLifecycle(button.dataset.routineId, "active"));
     bindAction("archive-routine-template", (button) => setRoutineTemplateLifecycle(button.dataset.routineId, "archived"));
     bindAction("delete-routine-template", (button) => deleteRoutineTemplate(button.dataset.routineId));
@@ -3918,39 +3935,6 @@
     state.editMode = false;
     clearEditorDrafts();
     render();
-  }
-
-  async function generateFeedbackExport() {
-    await persistFeedbackExport();
-    render();
-  }
-
-  async function copyFeedbackExport() {
-    const output = state.feedbackExport || await persistFeedbackExport();
-    try {
-      await navigator.clipboard.writeText(output.text);
-      state.message = "反馈摘要已复制";
-    } catch (error) {
-      window.prompt("复制这段反馈摘要给 Codex：", output.text);
-      state.message = "浏览器未允许自动复制，已弹出摘要文本";
-    }
-    render();
-  }
-
-  async function downloadFeedbackExport() {
-    const output = state.feedbackExport || await persistFeedbackExport();
-    downloadTextFile(`shenk-feedback-${output.period.from}_${output.period.to}.md`, output.text, "text/markdown");
-    state.message = "反馈摘要已下载";
-    render();
-  }
-
-  async function persistFeedbackExport() {
-    const output = buildFeedbackExport(state.feedbackDays);
-    const message = `已生成 ${output.period.from} - ${output.period.to} 反馈摘要`;
-    await commitRecordMutation(() => upsertSharedEnvelope(state.records, "feedback_summaries", output.summary), message);
-    state.feedbackExport = output;
-    syncAfterLocalSave(message);
-    return output;
   }
 
   function buildFeedbackExport(days) {
@@ -4245,23 +4229,6 @@
     URL.revokeObjectURL(url);
   }
 
-  function parsePlanPatchFromInput() {
-    const input = app.querySelector("#plan-patch-input");
-    state.planPatchText = input ? input.value : state.planPatchText;
-    try {
-      const patch = extractCoachPlanPatch(state.planPatchText);
-      const preview = previewPlanPatch(patch);
-      state.planPatchPreview = { patch, error: null };
-      state.message = preview.valid
-        ? (preview.warnings.length ? "计划草案已通过校验，请查看提示" : "计划草案已通过校验")
-        : "计划草案需要修正";
-    } catch (error) {
-      state.planPatchPreview = { patch: null, error: error.message || "无法识别计划草案" };
-      state.message = "计划草案解析失败";
-    }
-    render();
-  }
-
   async function applyPlanPatchFromPreview() {
     const patch = state.planPatchPreview?.patch || extractCoachPlanPatch(state.planPatchText);
     const preview = previewPlanPatch(patch);
@@ -4283,12 +4250,6 @@
       : "，日历安排未变化";
     const message = `计划草案已写入：新增 ${result.added}，更新 ${result.updated}，删除 ${result.deleted}${dailyMessage}`;
     syncAfterLocalSave(message);
-  }
-
-  function clearPlanPatchInput() {
-    state.planPatchText = "";
-    state.planPatchPreview = null;
-    render();
   }
 
   function extractCoachPlanPatch(text) {
@@ -4895,7 +4856,7 @@
     if (!existing || existing.deletedAt) return false;
     const deletedAt = rawItem.deletedAt || rawItem.deleted_at || now;
     const data = {
-      ...(existing.data || {}),
+      ...(["coach_memories","goal_milestones"].includes(entity) ? {} : existing.data || {}),
       id,
       updatedAt: now,
       deletedAt
@@ -5046,7 +5007,10 @@
         const fact = requestedTimerSessionId ? findTimerSessionById(requestedTimerSessionId) : null;
         if (requestedTimerSessionId && (!fact || !canDraftTimerSessionTraining(fact.data))) throw new Error("计时记录未显式允许计入训练，不能生成正式记录");
         if (!fact) { upsertWorkout(workout); return; }
+        if (getTrainingLogForTimerSession(requestedTimerSessionId)) throw new Error("这次计时已补过训练记录，请刷新后查看");
         const record = workoutToTrainingLogData(workout);
+        const measured = toNullableNumber(fact.data.actualSeconds);
+        if (!isRest && measured !== null && durationMin === Math.round(measured / 60)) record.durationSec = measured;
         record.calendarVisible = fact.data.calendarVisible;
         record.countsTowardTraining = fact.data.countsTowardTraining;
         const version = fact.contractVersion === "2.0" ? "2.0" : SHARED_CONTRACT_VERSION;
@@ -5204,7 +5168,8 @@
     const type = toLegacyTrainingType(session.trainingType || session.type);
     return normalizeWorkout({
       id: makeId(),
-      trainingLogId: `log_${session.date}_${safeIdPart(session.id)}`,
+      // Fresh timer drafts receive their log id only after the user confirms.
+      trainingLogId: null,
       timerSessionId: session.id,
       timerSessionIds: [session.id],
       dailyPlanItemId: session.dailyPlanItemId || null,
@@ -5215,8 +5180,8 @@
       durationSec: toNullableNumber(session.actualSeconds),
       distanceKm: null,
       avgHeartRate: null,
-      fatigue: "normal",
-      pain: { calf: 0, back: 0, wrist: 0, outerThigh: 0 },
+      fatigue: null,
+      pain: legacyPain(null),
       notes: timerSessionNote(session),
       rawJson: { timerSession: session },
       createdAt: now,
@@ -5355,21 +5320,7 @@
     syncAfterLocalSave(`已删除 ${date}`);
   }
 
-  async function restoreSeed() {
-    if (!window.confirm("恢复种子记录会替换当前本地数据。继续？")) return;
-    await commitRecordMutation(() => {
-      state.records = createEmptySharedRecords();
-      seedWorkouts().forEach((workout) => upsertSharedEnvelope(
-        state.records, "training_logs", workoutToTrainingLogData(workout, { compatSource: "seed" })
-      ));
-    }, "已恢复历史种子记录");
-    state.selectedDate = todayISO();
-    state.visibleMonth = state.selectedDate.slice(0, 7);
-    state.detailOpen = false;
-    state.editMode = false;
-    clearEditorDrafts();
-    render();
-  }
+
 
   function upsertWorkout(workout) {
     const data = workoutToTrainingLogData(workout);
@@ -5551,16 +5502,16 @@
         const payload = JSON.parse(String(reader.result));
         const hasLegacyPayload = Array.isArray(payload.workouts) || Array.isArray(payload.bodyMetrics);
         const hasSharedPayload = hasSharedRecordPayload(payload);
-        if ((!hasLegacyPayload && !hasSharedPayload) || !window.confirm("导入会更新当前本地数据。继续？")) {
+        if ((!hasLegacyPayload && !hasSharedPayload) || !window.confirm("从备份恢复会更新当前本地数据。继续？")) {
           event.target.value = "";
           return;
         }
         const snapshot = normalizeSnapshot(payload);
-        const message = "JSON 已导入";
+        const message = "备份已恢复";
         await commitRecordMutation(() => { state.records = mergeSharedRecords(state.records, snapshot.records); }, message);
         syncAfterLocalSave(message);
       } catch (error) {
-        state.message = "JSON 导入失败";
+        state.message = "备份恢复失败";
         render();
       } finally {
         event.target.value = "";
@@ -5845,6 +5796,7 @@
       cloudApiBase: state.syncConfig.apiBase || DEFAULT_CLOUD_API_BASE,
       timerToken: state.syncConfig.timerToken || "",
       token: state.syncConfig.timerToken || "",
+      movementDemo: Boolean(moves?.ready),
       hostOrigin: window.location.origin === "null" ? "" : window.location.origin
     };
   }
@@ -6009,7 +5961,7 @@
       if (++checkinPages > 100 && checkinCursor) throw new Error("晨起状态增量过多，请稍后重试");
     } while (checkinCursor);
     // This stream has its own watermark so existing clients also receive historical results.
-    const coachKey = `coach-v2:${state.syncConfig.apiBase}`;
+    const coachKey = `coach-v2-u7:${state.syncConfig.apiBase}`;
     const coachSince = state.entityStoreAvailable ? await EntityStore.getMetaValue(coachKey) : null;
     let coachCursor = null, coachTime = coachSince, coachPages = 0;
     do {
@@ -6341,11 +6293,11 @@
   function getPlanEnvelopeEffectiveTime(envelope) {
     const data = envelope?.data || {};
     return String(
-      data.updatedAt
+      data.adjustedAt
+      || data.adjusted_at
+      || data.updatedAt
       || data.updated_at
       || envelope?.updatedAt
-      || data.adjustedAt
-      || data.adjusted_at
       || data.createdAt
       || data.created_at
       || envelope?.createdAt

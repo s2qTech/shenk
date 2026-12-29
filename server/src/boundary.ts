@@ -8,6 +8,7 @@ export type Outcome = {
   error?: string;
 };
 export interface Boundary {
+  coachVoice?: (input: JsonObject) => string;
   coachPolicy: string;
   callCompatibleAi(provider: unknown, messages: { role: string; content: string }[], maxTokens: number, options: JsonObject):
     Promise<{ content: string; finishReason: string | null; usage: unknown }>;

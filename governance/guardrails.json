@@ -1,18 +1,35 @@
 {
   "schema": "shenk_project_guardrails/v1",
-  "updatedAt": "2026-12-16",
+  "updatedAt": "2026-12-29",
   "unifiedUiDelivery": {
-    "package": "U2",
+    "package": "U18",
     "scope": "extend_approved_web_and_native_ui_including_coach",
-    "coachClients": ["android", "web"],
+    "coachClients": [
+      "android",
+      "web"
+    ],
     "providerCredentials": "per_client_never_synced",
     "proposalConfirmation": "origin_client_only",
-    "productionDeploymentAuthorized": true
+    "productionDeploymentAuthorized": false,
+    "release": "u18-20261229-rc8",
+    "androidVersionCode": 18,
+    "localRollbackVersionCode": 19,
+    "record": "docs/u18-release.md",
+    "installation": "user_managed"
   },
   "coachDelivery": {
-    "decision": "docs/adr/0011-mobile-coach-proposals.md",
-    "scope": ["daily_review", "personal_goals", "routine_steps"],
-    "transport": ["ecs_proposal", "clipboard"],
+    "package": "U3",
+    "decision": "docs/adr/0012-coach-dialog.md",
+    "scope": [
+      "training_advice",
+      "daily_review",
+      "personal_goals",
+      "routine_steps",
+      "calendar_plan"
+    ],
+    "transport": [
+      "ecs_dialog"
+    ],
     "requiresPreviewAndConfirmation": true,
     "productionDeploymentAuthorized": true
   },
@@ -69,14 +86,39 @@
     "legacyRelayOrigin": "https://api.shenk.top",
     "nextPackage": "A1",
     "priorityOverride": "2026-11-09: ECS deployment and phone usability first; preserve and pause unaccepted A1 work; S1/S2/C1/M1 migration gates remain required",
-    "effectiveRemainingOrder": ["S1", "S2", "C1", "M1", "A1", "P1"],
+    "effectiveRemainingOrder": [
+      "S1",
+      "S2",
+      "C1",
+      "M1",
+      "A1",
+      "P1"
+    ],
     "webCompatibility": {
       "defaultCreateContract": "1.0",
       "versionMatchedWrites": true,
-      "readOnlyV2Entities": ["status_checkins", "coach_strategies"],
-      "coachV2Writes": ["daily_reviews", "goal_sets", "routine_templates", "plan_import_batches"]
+      "readOnlyV2Entities": [
+        "status_checkins",
+        "coach_strategies"
+      ],
+      "coachV2Writes": [
+        "daily_reviews",
+        "goal_sets",
+        "routine_templates",
+        "plan_import_batches"
+      ]
     },
-    "packageOrder": ["R0", "W1", "W2", "A1", "S1", "S2", "C1", "M1", "P1"],
+    "packageOrder": [
+      "R0",
+      "W1",
+      "W2",
+      "A1",
+      "S1",
+      "S2",
+      "C1",
+      "M1",
+      "P1"
+    ],
     "productionBackend": "ecs_node_typescript_sqlite_durable_jobs",
     "targetBackend": "ecs_node_typescript_sqlite_durable_jobs",
     "targetTransport": "domain_trusted_https",
@@ -113,7 +155,9 @@
       "plan_adjustments",
       "plan_import_batches",
       "goal_sets",
-      "coach_strategies"
+      "coach_strategies",
+      "coach_memories",
+      "goal_milestones"
     ],
     "record_module": [
       "timer_session_links",
@@ -172,7 +216,7 @@
     },
     {
       "id": "G-AI-003",
-      "rule": "Provider-neutral Android and Web proposals via ECS and clipboard fallback share normalized facts, coach_plan_patch validation, preview, explicit per-proposal confirmation and audit. Daily review cannot apply a proposal."
+      "rule": "Provider-neutral Android and Web goal, routine and calendar proposals via ECS dialog share normalized facts, coach_plan_patch validation, preview, explicit per-proposal confirmation and audit. Daily review cannot apply a proposal."
     },
     {
       "id": "G-SEC-001",
@@ -212,5 +256,48 @@
     "wearable_sync",
     "exercise_gif_assets",
     "local_ai_formal_plan_mutation"
-  ]
+  ],
+  "timerGuidance": {
+    "package": "U14",
+    "decision": "docs/adr/0023-timer-guidance.md",
+    "spokenCountdown": false,
+    "productionDeploymentAuthorized": true
+  },
+  "coachLookup": {
+    "package": "U13",
+    "decision": "docs/adr/0022-training-cycle.md",
+    "profile": "official_astra_high",
+    "legacyProfile": "official_sol_high",
+    "directCalls": 1,
+    "maxCallsWithLookup": 2,
+    "readOnly": true,
+    "productionDeploymentAuthorized": true
+  },
+  "movementDelivery": {
+    "package": "U4",
+    "decision": "docs/adr/0013-coach-movements.md",
+    "catalogVersion": 1,
+    "productionDeploymentAuthorized": true
+  },
+  "adaptiveCoach": {
+    "package": "U5",
+    "decision": "docs/adr/0014-adaptive-coach.md",
+    "simulatedWeeks": 8,
+    "productionDeploymentAuthorized": true
+  },
+  "coachSkill": {
+    "package": "U6",
+    "decision": "docs/adr/0015-coach-skill.md",
+    "contextBytes": 16384,
+    "dialogCallsPerTurn": 2,
+    "previewExplanation": "transient_only",
+    "productionDeploymentAuthorized": true
+  },
+  "goalCoach": {
+    "package": "U7",
+    "decision": "docs/adr/0016-coach-goals-routing.md",
+    "requiresConfirmation": true,
+    "routing": "opt_in_official_openai_only",
+    "productionDeploymentAuthorized": true
+  }
 }

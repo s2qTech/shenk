@@ -9,6 +9,61 @@ const http = require("node:http");
 const { spawn } = require("node:child_process");
 const { connect, until } = require("./web-save-sync.browser.js");
 
+async function checkCoachLayout(page) {
+  const size = (width, height) => page.call("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor:1, mobile:false});
+  const click = selector => page.eval(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  await size(1366, 768);
+  const input = "[data-conversation] textarea";
+  await page.eval(`(() => {
+    const element = document.querySelector("${input}");
+    element.value = "周末改到上午";
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  for (const tab of ["calendar", "data", "plan", "today", "timer"]) {
+    await click(`.side-tab[data-tab=${tab}]`);
+    const layout = await page.eval(`(() => {
+      const panel = document.querySelector(".coach-panel").getBoundingClientRect();
+      const element = document.querySelector("${input}");
+      const main = document.querySelector("main");
+      return {width: panel.width, x:panel.x, height:panel.height, right:main.getBoundingClientRect().right,
+        count:document.querySelectorAll("${input}").length, value:element.value,
+        visible:element.getBoundingClientRect().bottom <= innerHeight && element.clientHeight > 0};
+    })()`);
+    assert(layout.x >= layout.right - 1 && layout.width >= 1366 * 0.42 && layout.height === 768, tab);
+    assert.equal(layout.count, 1);
+    assert(layout.visible);
+    assert.equal(layout.value, "周末改到上午");
+  }
+  assert.equal(await page.eval("document.querySelector('[data-timer-frame]') === null"), true);
+  await click(".training-home [data-library]");
+  await click("[data-detail=wallpush]");
+  await until(() => page.eval("Boolean(document.querySelector('.move-stage canvas'))"), "inline demonstration");
+  assert(await page.eval("document.querySelector('.coach-panel').clientWidth > 0"));
+  await click(".move-view [data-close]");
+  await click("[data-start-timer]");
+  await page.eval("window.timerBeforeChat = document.querySelector('[data-timer-frame]');true");
+  await click("[data-timer-expand]");
+  assert(await page.eval("!document.querySelector('.coach-panel').clientWidth"));
+  await click("[data-timer-expand]");
+  await click("[data-coach-action=expand]");
+  assert(await page.eval("document.querySelector('.coach-panel').clientWidth > 1200"));
+  await click("[data-coach-action=expand]");
+  await click(".coach-top [data-coach-action=settings]");
+  await click(".coach-top [data-coach-action=settings]");
+  assert(await page.eval("timerBeforeChat.isConnected && timerBeforeChat === document.querySelector('[data-timer-frame]')"));
+  await click(".side-tab[data-tab=today]");
+  await size(390, 844);
+  await click(".today-talk");
+  assert(await page.eval(`document.querySelector("${input}").value === '周末改到上午' && document.querySelector("${input}").clientHeight > 0`));
+  await click(".coach-more");
+  assert(await page.eval("document.querySelector('.plan-page').clientWidth > 0"));
+  await click(".back-to-coach");
+  assert(await page.eval("document.querySelector('.coach-panel').clientWidth === innerWidth"));
+  await click(".side-tab[data-tab=today]");
+  await page.call("Emulation.clearDeviceMetricsOverride");
+  console.log("PASS shared coach, retained input, stable timer frame, expanded chat and narrow layouts");
+}
+
 async function main() {
   const [candidate, browserPath, tempRoot, publicMode] = process.argv.slice(2);
   assert(!publicMode || publicMode === "--public");
@@ -18,7 +73,7 @@ async function main() {
   const server = http.createServer((req, res) => {
     const relative = new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
     if (!allowed.has(relative)) { res.writeHead(404).end(); return; }
-    const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", "": "text/plain" }[path.extname(relative)];
+    const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json", ".txt": "text/plain", "": "text/plain" }[path.extname(relative)];
     res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-cache" });
     res.end(fs.readFileSync(path.join(root, relative)));
   });
@@ -42,6 +97,7 @@ async function main() {
     await until(() => page.eval("Boolean(document.querySelector('[data-tab=calendar]'))"), "app render");
     assert.match(await page.eval("document.title"), /身刻/);
     const unified = allowed.has("src/coach.js");
+    if (unified && !publicMode) await checkCoachLayout(page);
     const tabs = unified ? ["timer", "plan", "data", "settings", "calendar", "today"] : ["records", "data", "settings", "calendar"];
     for (const tab of tabs) {
       const selector = unified ? `.side-tab[data-tab=${tab}]` : `[data-tab=${tab}]`;

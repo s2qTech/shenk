@@ -22,11 +22,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
@@ -38,18 +35,13 @@ class NativeTimerCoordinator(
     private var engine = NativeTimerEngine(monotonicMillis = SystemClock::elapsedRealtime)
     private val preferences = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mutableSnapshot = MutableStateFlow(engine.snapshot)
-    private val mutableCues = MutableSharedFlow<String>(extraBufferCapacity = 8)
     private val persistedSessions = ConcurrentHashMap.newKeySet<String>()
     private val successfullyPersistedSessions = ConcurrentHashMap.newKeySet<String>()
     private var ticker: Job? = null
     private var foregroundServiceActive = false
     private var lastCheckpointAt = 0L
-    private var lastCueStep = -1
-    private var lastCountdown = -1
-    private var lastUpcomingStep = -1
 
     val snapshot: StateFlow<TimerSnapshot> = mutableSnapshot.asStateFlow()
-    val cues: SharedFlow<String> = mutableCues.asSharedFlow()
 
     @Synchronized
     fun select(
@@ -80,7 +72,7 @@ class NativeTimerCoordinator(
         val routine = routines.firstOrNull { it.id == checkpoint.routineId } ?: return
         val restored = restoreTimerSnapshot(routine, checkpoint, System.currentTimeMillis())
         engine = NativeTimerEngine(restored, SystemClock::elapsedRealtime)
-        publish(restored, announce = false)
+        publish(restored)
         if (restored.state in ACTIVE_STATES) ensureTicker()
     }
 
@@ -119,10 +111,7 @@ class NativeTimerCoordinator(
         if (!keepRecoveryPoint) preferences.edit().clear().apply()
         NativeTimerForegroundService.stop(application)
         foregroundServiceActive = false
-        lastCueStep = -1
-        lastCountdown = -1
-        lastUpcomingStep = -1
-        publish(engine.reset(), announce = false)
+        publish(engine.reset())
     }
 
     @Synchronized
@@ -146,7 +135,7 @@ class NativeTimerCoordinator(
         }
     }
 
-    private fun publish(value: TimerSnapshot, announce: Boolean = true) {
+    private fun publish(value: TimerSnapshot) {
         val previous = mutableSnapshot.value
         mutableSnapshot.value = value
         if (value.state in ACTIVE_STATES) {
@@ -167,30 +156,6 @@ class NativeTimerCoordinator(
             if (foregroundServiceActive) NativeTimerForegroundService.stop(application)
             foregroundServiceActive = false
             persistTerminal(value)
-        }
-
-        if (!announce || value.state != TimerEngineState.RUNNING) return
-        val step = value.currentStep ?: return
-        if (step.runtimeIndex != lastCueStep) {
-            lastCueStep = step.runtimeIndex
-            lastCountdown = -1
-            lastUpcomingStep = -1
-            val detail = buildList {
-                add(step.speechText)
-                addAll(step.cues)
-                step.breath?.takeIf(String::isNotBlank)?.let(::add)
-            }.joinToString("。")
-            mutableCues.tryEmit(detail)
-        }
-        if (value.remainingSeconds == 5 && lastUpcomingStep != step.runtimeIndex) {
-            value.nextStep?.let { next ->
-                lastUpcomingStep = step.runtimeIndex
-                mutableCues.tryEmit("下一项，${next.speechText}")
-            }
-        }
-        if (value.remainingSeconds in 1..3 && value.remainingSeconds != lastCountdown) {
-            lastCountdown = value.remainingSeconds
-            mutableCues.tryEmit(value.remainingSeconds.toString())
         }
     }
 

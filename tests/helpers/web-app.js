@@ -31,10 +31,10 @@ function loadWebApp(options = {}) {
   const context = vm.createContext({
     window: browser, document: { getElementById: () => app, addEventListener() {}, body: app },
     navigator: browser.navigator, console, URL, Blob, FormData: FixtureFormData, AbortController,
-    setTimeout, clearTimeout, TextEncoder,
+    setTimeout, clearTimeout, TextEncoder, ...(options.Date ? { Date: options.Date } : {}),
     fetch: (...args) => options.fetch(...args),
   });
-  for (const name of ["sync-profile-core.js", "snapshot-storage.js", "entity-store.js", "coach.js", "app.js"]) {
+  for (const name of ["sync-profile-core.js", "snapshot-storage.js", "entity-store.js", "movements.js", "coach.js", "app.js"]) {
     let source = fs.readFileSync(path.join(root, "src", name), "utf8");
     if (name === "app.js") source = source.replace(/\}\)\(\);\s*$/, `
       globalThis.api = { state, coach, EntityStore, initializeEntityStore, saveSnapshot,
@@ -43,14 +43,15 @@ function loadWebApp(options = {}) {
         getConflictRecords, resolveConflictsWithLocal, resolveConflictsWithCloud,
         handleTrainingSubmit, handleStatusSubmit, checkpointLegacySnapshot, render,
         autoPushDirtyRecords, buildOutboxEntries,
-        applyPlanPatchFromPreview,
+        applyPlanPatchFromPreview, getEffectivePlanForDate,
         normalizeSharedEnvelope, normalizeBodyMetricData, bodyMetricEnvelopeToLegacy,
         getTimerSessionHandling, isTimerSessionCalendarVisible, timerSessionCountsTowardTraining,
         renderSelectedSummary, metricToFeedback, getMetricByDate,
-        canExecuteCachedRoutine, openTimerUrl,
+        canExecuteCachedRoutine, openTimerUrl, openTimerSessionTrainingDraft, renderPendingTraining,
         commitRecordMutation: typeof commitRecordMutation === "function" ? commitRecordMutation : null };
       })();`);
     vm.runInContext(source, context, { filename: name });
+    if (name === "movements.js") browser.ShenkMoves.install(JSON.parse(fs.readFileSync(path.join(root, "assets/motion/catalog.json"), "utf8")));
   }
   return { ...context.api, browser, elements, app };
 }

@@ -26,6 +26,8 @@ object EntityOwnership {
         "plan_import_batches",
         "goal_sets",
         "coach_strategies",
+        "coach_memories",
+        "goal_milestones",
     )
     private val planningExchangeOwned = setOf(
         "planning_runs",

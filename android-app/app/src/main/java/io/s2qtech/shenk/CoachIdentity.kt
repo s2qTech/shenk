@@ -24,6 +24,7 @@ fun CoachIdentity(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     subtitle: String? = "身刻教练",
+    model: String? = null,
 ) {
     if (compact) {
         Column(
@@ -31,7 +32,7 @@ fun CoachIdentity(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            CoachAvatar(size = 48)
+            CoachAvatar(size = 48, model = model)
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelSmall,
@@ -45,7 +46,7 @@ fun CoachIdentity(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoachAvatar(size = 48)
+        CoachAvatar(size = 48, model = model)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
@@ -64,7 +65,18 @@ fun CoachIdentity(
 }
 
 @Composable
-private fun CoachAvatar(size: Int) {
+internal fun CoachAvatar(size: Int, model: String? = null) {
+    val logo = when {
+        model?.startsWith("deepseek", true) == true -> R.drawable.coach_deepseek
+        model?.startsWith("gpt-", true) == true -> R.drawable.coach_openai
+        else -> null
+    }
+    if (logo != null) {
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(logo), contentDescription = null,
+            modifier = Modifier.size(size.dp).clip(androidx.compose.foundation.shape.CircleShape).background(androidx.compose.ui.graphics.Color.White).padding(6.dp))
+        return
+    }
     Icon(
         imageVector = Icons.Rounded.AutoAwesome,
         contentDescription = null,

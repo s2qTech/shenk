@@ -95,6 +95,8 @@ internal fun syncConflictEntityLabel(entity: String): String = when (entity) {
     "daily_plan_items", "plan_adjustments", "plan_templates" -> "正式计划"
     "routine_templates" -> "训练方案"
     "timer_sessions" -> "计时事实"
+    "coach_memories" -> "教练记忆"
+    "goal_milestones" -> "目标进展"
     "goal_sets", "coach_strategies" -> "目标与策略"
     "feedback_summaries" -> "复盘资料"
     else -> "同步记录"

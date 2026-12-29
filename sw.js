@@ -2,18 +2,22 @@
 
 const BASE_URL = new URL("./", self.location.href);
 const CACHE_PREFIX = `shenke-static:${encodeURIComponent(BASE_URL.pathname)}:`;
-const CACHE_NAME = `${CACHE_PREFIX}2026-12-12-u2`;
+const CACHE_NAME = `${CACHE_PREFIX}2026-12-28-u18`;
 const STATIC_PATHS = [
   "./", "./index.html", "./src/styles.css?v=20260713-2",
   "./src/recommendation-engine.js?v=20261106-w2",
   "./src/entity-store.js?v=20261106-w1",
   "./src/snapshot-storage.js?v=20260713-1",
   "./src/sync-profile-core.js?v=20261212-coach",
-  "./src/coach.css?v=20261212-u2",
-  "./src/coach.js?v=20261212-u2",
-  "./src/app.js?v=20261212-u2",
-  "./src/desktop-theme.css?v=20261203-u1",
-  "./assets/illustrations/today-walk.png",
+  "./assets/motion/renderer.js?v=20261227-u4",
+  "./assets/motion/catalog.json?v=20261227-u10",
+  "./src/movements.js?v=20261228-u18",
+  "./src/movements.css?v=20261228-u18",
+  "./src/coach.css?v=20261227-u12",
+  "./src/coach.js?v=20261227-u14",
+  "./src/app.js?v=20261228-u18",
+  "./src/desktop-theme.css?v=20261228-u18",
+  "./assets/coach/deepseek.svg", "./assets/coach/openai.svg", "./assets/coach/LICENSE.txt",
   ...["home", "calendar", "activity", "clipboard", "bar-chart-2", "settings", "sunrise", "sliders", "layers", "moon", "zap", "battery", "check-circle", "edit-2", "arrow-right", "clock", "smartphone", "refresh-cw", "list", "info"].map(name => `./assets/icons/feather/${name}.svg`),
   "./brand-assets/shinke-logo-horizontal-dark.png",
   "./brand-assets/shinke-symbol-dark.png",

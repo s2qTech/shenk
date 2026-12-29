@@ -5,6 +5,37 @@
   "unknownField": {
     "mustSurviveRoundTrip": true
   },
+  "coaching": {
+    "version": 1,
+    "memory": [{"slot":"access","summary":"家里只有墙和地面","confirmedOn":"2099-01-01"}],
+    "weeks": [{"end":"2099-01-08","sessions":2,"short":1,"skipped":0,"rest":1,"seconds":1440,"timed":2}],
+    "thread": [{"user":"这周想换个练法","coach":"这几天能用到哪些器械？"}]
+  },
+  "astraCoach": {
+    "version":1,"astraHigh":true,"explainDraft":true,"archive":{"version":1,"pending":["body_metrics"]},
+    "memory":[],"weeks":[],"thread":[{"user":"上周发烧，在家歇了几天","coach":"身体恢复得怎么样了？"}]
+  },
+  "coachFollowUp": {
+    "version":1,
+    "previous":{"summary":"平地连续走了两公里","confirmedOn":"2099-01-18","condition":"每周两次，走后和次日恢复良好","reviewOn":"2099-01-25","earliest":"2099-02-08","latest":"2099-02-22"}
+  },
+  "coachEvidence": {
+    "solHigh": true,
+    "archive": {"version":1,"pending":["body_metrics"]},
+    "measurements": {"waistCm":{"count":3,"samples":[{"date":"2099-01-01","value":81},{"date":"2099-01-05","value":80},{"date":"2099-01-08","value":81}]}}
+  },
+  "coachPreview": {
+    "explainDraft":true,
+    "reply":{"kind":"schedule","reason":"availability","lead":"只留一小段给肩背，方便你在开会前结束。","days":[
+      {"date":"2099-01-09","trainingType":"recovery","minutes":6,"intensity":1,"movements":["肩部绕环","胸椎转动"]}
+    ]}
+  },
+  "coachMovements": {
+    "catalogVersion": 1,
+    "advice": { "kind": "advice", "text": "先看墙面俯卧撑的手位。", "movements": ["墙面俯卧撑"] },
+    "step": { "stepId": "fixture_wall", "name": "墙面俯卧撑", "durationSeconds": 30, "movementId": "wallpush" },
+    "toSnapshot": { "trainingType": "strength", "movementIds": ["wallpush", "wallsit"] }
+  },
   "records": [
     {
       "contractVersion": "2.0",
@@ -204,6 +235,28 @@
     },
     {
       "contractVersion": "2.0",
+      "entity": "coach_memories",
+      "id": "memory_access",
+      "revision": 1,
+      "deviceId": "fixture_planner",
+      "createdAt": "2099-01-01T00:00:00.000Z",
+      "updatedAt": "2099-01-01T00:00:00.000Z",
+      "deletedAt": null,
+      "data": {"id":"memory_access","slot":"access","summary":"家里只有墙和地面","confirmedOn":"2099-01-01"}
+    },
+    {
+      "contractVersion":"2.0","entity":"coach_memories","id":"memory_activity","revision":1,
+      "deviceId":"fixture_planner","createdAt":"2099-01-16T00:00:00.000Z","updatedAt":"2099-01-16T00:00:00.000Z","deletedAt":null,
+      "data":{"id":"memory_activity","slot":"activity","summary":"暂时只做坐姿上肢活动","confirmedOn":"2099-01-16","reviewOn":"2099-01-23"}
+    },
+    {
+      "contractVersion":"2.0","entity":"goal_milestones","id":"milestone_00000000000000000000000000000001","revision":1,
+      "deviceId":"fixture_planner","createdAt":"2099-01-18T00:00:00.000Z","updatedAt":"2099-01-18T00:00:00.000Z","deletedAt":null,
+      "data":{"id":"milestone_00000000000000000000000000000001","summary":"第一次从容走完三层楼","confirmedOn":"2099-01-18",
+        "outlook":{"goalRef":"goal_v1","condition":"复核次日感受后再估","reviewOn":"2099-01-25"}}
+    },
+    {
+      "contractVersion": "2.0",
       "entity": "planning_runs",
       "id": "planning_run_fixture_v2_001",
       "revision": 1,
@@ -258,6 +311,10 @@
       }
     }
   ],
+  "coachDialog": {
+    "input": {"schema":"coach_context/v1","task":"dialog","date":"2099-01-01","request":"明天安排二十分钟普通走","tone":"warm","detail":"short","agenda":[],"goals":[],"steps":[],"context":{"training":[],"checkins":[],"trend":{},"boundaries":{}}},
+    "schedule": {"kind":"schedule","reason":"request","days":[{"date":"2099-01-02","trainingType":"easy_walk","minutes":20,"intensity":2}]}
+  },
   "mobileCoach": {
     "snapshot": {
       "schema": "coach_context/v1", "date": "2099-01-01", "task": "goals",

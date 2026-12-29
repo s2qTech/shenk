@@ -4,12 +4,22 @@ import java.security.MessageDigest
 import java.time.LocalDate
 import kotlinx.serialization.json.*
 
-/** Rebuilt for each request. No transcript, prior model output, credentials or free-form record notes. */
+/** Rebuilt for each request. Only a bounded in-memory conversation accompanies a dialog. */
 data class CoachRequest(
     val request: String,
     val routineId: String? = null,
     val question: String? = null,
     val answer: String? = null,
+    val dialog: Boolean = false,
+    val topic: String? = null,
+    val tone: String = "steady",
+    val detail: String = "short",
+    val focusDate: LocalDate? = null,
+    val thread: List<CoachTurn> = emptyList(),
+    val autoRoute: Boolean = false,
+    val solHigh: Boolean = false,
+    val pending: Set<String> = emptySet(),
+    val astraHigh: Boolean = false,
 )
 
 data class CoachContext(
@@ -18,6 +28,9 @@ data class CoachContext(
     val source: SharedRecord?,
     val snapshot: JsonObject,
     val baseline: String,
+    val calendar: Map<String, SharedRecord> = emptyMap(),
+    val goalRef: String? = null,
+    val outlookBasis: String? = null,
 ) {
     val goals get() = request.routineId == null
     val items get() = snapshot.getValue(if (goals) "goals" else "steps").jsonArray
@@ -50,6 +63,8 @@ internal fun JsonObject.stepSeconds(): Int {
 }
 
 fun buildCoachContext(all: List<SharedRecord>, request: CoachRequest, today: LocalDate): CoachContext {
+    val secret = Regex("""(?:\bsk-|Bearer\s+)[\w.-]{10,}""", RegexOption.IGNORE_CASE)
+    require(listOfNotNull(request.request, request.answer, request.topic).none(secret::containsMatchIn)) { "coach_secret" }
     require(request.request.isNotBlank() && request.request.length <= 300)
     require((request.question == null && request.answer == null) ||
         (request.question in coachQuestions && !request.answer.isNullOrBlank() && request.answer.length <= 160))
@@ -87,8 +102,14 @@ fun buildCoachContext(all: List<SharedRecord>, request: CoachRequest, today: Loc
         } == true
     }.sortedWith(compareBy({ it.data.text("date") }, { it.data.text("observedAt") }, { it.id }))
 
-    val training = recent("training_logs", 14).takeLast(28).map {
-        it.data.scalars(listOf("date", "type", "trainingType", "status", "durationSec", "intensity", "rpe"))
+    val training = recent("training_logs", 14).filter { !request.astraHigh || !request.dialog || it.data.isCoachLog() }.takeLast(28).map {
+        val facts = it.data.scalars(listOf("date", "type", "trainingType", "status", "durationSec", "intensity", "rpe"))
+        if (request.astraHigh && request.dialog && it.data.isCoachSession()) {
+            val values = it.data.scalars(listOf("distanceKm", "perceivedEffort")).filterValues { v ->
+                !v.jsonPrimitive.isString && v.jsonPrimitive.doubleOrNull?.let { n -> n.isFinite() && n >= 0 } == true
+            }
+            JsonObject(facts + values)
+        } else facts
     }
     val checkins = recent("status_checkins", 14).takeLast(28).map {
         val data = it.data
@@ -103,11 +124,58 @@ fun buildCoachContext(all: List<SharedRecord>, request: CoachRequest, today: Loc
             }
         }
     }
-    val metrics = recent("body_metrics", 30)
-    val snapshot = buildJsonObject {
+    val metricWindow = recent("body_metrics", 56)
+    val metrics = metricWindow.filter { it.data.text("date")!! >= today.minusDays(29).toString() }
+    val metricKeys = listOf("weightKg", "bodyFatPct", "waistCm", "muscleKg")
+    val calendar = if (request.dialog) coachCalendar(active, today) else emptyMap()
+    var snapshot = buildJsonObject {
         put("schema", "coach_context/v1")
         put("date", today.toString())
-        put("task", if (routine == null) "goals" else "routine")
+        put("task", if (request.dialog) "dialog" else if (routine == null) "goals" else "routine")
+        if (request.dialog) {
+            put("catalogVersion", 1)
+            val learning = learningContext(active, today, request, goal?.data?.text("effectiveFrom")?.takeIf { goals.isNotEmpty() })
+            val measurements = buildJsonObject {
+                for (key in metricKeys) {
+                    val points = metricWindow.mapNotNull { row ->
+                        val value = (row.data[key] as? JsonPrimitive)?.takeUnless { it.isString }
+                            ?.doubleOrNull?.takeIf(Double::isFinite) ?: return@mapNotNull null
+                        buildJsonObject {
+                            put("date", row.data.getValue("date"))
+                            put("value", value)
+                        }
+                    }
+                    if (points.isNotEmpty()) put(key, buildJsonObject {
+                        put("count", points.size)
+                        put("samples", JsonArray(if (points.size > 8) points.take(1) + points.takeLast(7) else points))
+                    })
+                }
+            }
+            put("coaching", if (measurements.isEmpty()) learning else JsonObject(learning + ("measurements" to measurements)))
+            require(request.tone in setOf("steady", "warm", "direct") && request.detail in setOf("short", "explain"))
+            put("tone", request.tone)
+            put("detail", request.detail)
+            request.focusDate?.let { put("focusDate", it.toString()) }
+            request.topic?.let { require(it.isNotBlank() && it.length <= 300); put("topic", it) }
+            put("agenda", buildJsonArray {
+                calendar.forEach { (day, record) ->
+                    val plan = record.effectiveDay()
+                    add(buildJsonObject {
+                        put("date", day)
+                        put("locked", record.entity == "training_logs")
+                        if (record.entity != "training_logs") {
+                            plan.text("trainingType")?.let { put("trainingType", it) }
+                            val ids = MovementLibrary.savedIds(plan)
+                            if (ids.isNotEmpty() && plan.text("trainingType") != "rest") {
+                                put("movements", JsonArray(ids.map { JsonPrimitive(MovementLibrary.byId.getValue(it).title) }))
+                            }
+                            (plan["estimatedMinutes"] as? JsonPrimitive)?.doubleOrNull?.let { put("minutes", it) }
+                            (plan["intensity"] as? JsonPrimitive)?.intOrNull?.let { put("intensity", it) }
+                        }
+                    })
+                }
+            })
+        }
         put("request", request.request.trim())
         request.question?.let { put("question", it) }
         request.answer?.let { put("answer", it.trim()) }
@@ -121,7 +189,7 @@ fun buildCoachContext(all: List<SharedRecord>, request: CoachRequest, today: Loc
             put("training", JsonArray(training))
             put("checkins", JsonArray(checkins))
             put("trend", buildJsonObject {
-                for (key in listOf("weightKg", "bodyFatPct", "waistCm", "muscleKg")) {
+                for (key in metricKeys) {
                     val values = metrics.mapNotNull { (it.data[key] as? JsonPrimitive)?.doubleOrNull?.takeIf(Double::isFinite) }
                     if (values.isNotEmpty()) put(key, buildJsonArray {
                         add(values.first())
@@ -137,6 +205,34 @@ fun buildCoachContext(all: List<SharedRecord>, request: CoachRequest, today: Loc
             put("boundaries", limits)
         })
     }
+    while (request.dialog && snapshot.toString().toByteArray().size > 16384) {
+        val learning = snapshot.getValue("coaching").jsonObject
+        val review = learning["weeklyReview"]?.jsonArray
+        val cycle = learning["cycle"]?.jsonObject
+        val thread = learning.getValue("thread").jsonArray
+        if (cycle != null && ("measurements" in learning || thread.size > 1)) {
+            val next = if ("measurements" in learning) learning - "measurements" else learning + ("thread" to JsonArray(thread.drop(1)))
+            snapshot = JsonObject(snapshot + ("coaching" to JsonObject(next)))
+            continue
+        }
+        if (!review.isNullOrEmpty()) {
+            val next = learning.toMutableMap()
+            next["weeklyReview"] = JsonArray(review.drop(1))
+            if (cycle != null) {
+                val pairs = cycle.getValue("pairs").jsonArray.filterNot { it.jsonObject["monday"] == review.first().jsonObject["monday"] }
+                next["cycle"] = JsonObject(cycle + ("pairs" to JsonArray(pairs)))
+            }
+            snapshot = JsonObject(snapshot + ("coaching" to JsonObject(next)))
+            continue
+        }
+        if (learning.getValue("thread").jsonArray.isEmpty() && "measurements" in learning) {
+            snapshot = JsonObject(snapshot + ("coaching" to JsonObject(learning - "measurements")))
+            continue
+        }
+        val key = if (learning.getValue("thread").jsonArray.isNotEmpty()) "thread" else "milestones"
+        val rows = learning[key]?.jsonArray?.takeIf { it.isNotEmpty() } ?: break
+        snapshot = JsonObject(snapshot + ("coaching" to JsonObject(learning + (key to JsonArray(rows.drop(1))))))
+    }
     require(snapshot.toString().toByteArray().size <= 16384) { "coach_context_too_large" }
     // Bind confirmation to full selected data, including unknown fields kept off the wire.
     // A retry after an undo needs a fresh ID. Never resurrect a tombstoned version.
@@ -145,5 +241,27 @@ fun buildCoachContext(all: List<SharedRecord>, request: CoachRequest, today: Loc
     }.maxWithOrNull(compareBy({ it.data.text("appliedAt") }, { it.id }))
     val fingerprint = listOf(snapshot, goal?.data, routine?.data, strategy?.data,
         lastChange?.id, lastChange?.data?.text("status")).joinToString("\n")
-    return CoachContext(request, today, routine ?: goal, snapshot, coachDigest(fingerprint))
+    val version = if (request.dialog) fingerprint + calendar.values.joinToString { it.id + it.data.toString() } else fingerprint
+    val history = if (request.dialog && (request.astraHigh || request.solHigh)) {
+        // Hash locally. Identity and revision information never enters the prompt.
+        all.sortedWith(compareBy({ it.entity }, { it.id })).joinToString("\n") {
+            listOf(it.entity, it.id, it.revision, it.updatedAt, it.deletedAt).joinToString("\t")
+        }
+    } else ""
+    val ref = goal?.id?.takeIf { request.astraHigh && request.dialog && goals.isNotEmpty() }
+    return CoachContext(request, today, routine ?: goal, snapshot, coachDigest(version + history), calendar,
+        ref, ref?.let { outlookBaseline(active,today) })
+}
+
+fun SharedRecord.effectiveDay(): JsonObject = (data["toSnapshot"] as? JsonObject) ?: data
+
+fun coachCalendar(records: List<SharedRecord>, start: LocalDate, end: LocalDate = start.plusDays(27)): Map<String, SharedRecord> {
+    val rank = mapOf("daily_plan_items" to 1, "plan_adjustments" to 2, "training_logs" to 3)
+    val order = compareBy<SharedRecord>({ rank.getValue(it.entity) },
+        { it.data.text("adjustedAt") ?: it.updatedAt.orEmpty() }, { it.id })
+    return records.asSequence().filter {
+        it.deletedAt == null && it.entity in rank &&
+            (it.entity != "training_logs" || it.data.text("status") !in setOf("cancelled", "deleted", "planned")) &&
+            it.data.text("date")?.let { d -> d in start.toString()..end.toString() } == true
+    }.groupBy { it.data.text("date")!! }.mapValues { it.value.maxWith(order) }.toSortedMap()
 }

@@ -143,7 +143,7 @@ test("launcher and splash artwork follow the system light and dark theme", () =>
   assert.match(darkColors, /<color name="ic_launcher_background">#021227<\/color>/);
 });
 
-test("Package 6 and ADR 0011 keep clipboard fallback and require confirmation for in-app proposals", () => {
+test("ADR 0012 replaces clipboard handoff with conversation and requires confirmation", () => {
   const manifest = read("android-app/app/src/main/AndroidManifest.xml");
   const mainActivity = read("android-app/app/src/main/java/io/s2qtech/shenk/MainActivity.kt");
   const planningScreen = read("android-app/app/src/main/java/io/s2qtech/shenk/PlanningScreen.kt");
@@ -151,16 +151,18 @@ test("Package 6 and ADR 0011 keep clipboard fallback and require confirmation fo
   const constraints = read("docs/development-constraints.md");
   const guardrails = JSON.parse(read("governance/guardrails.json"));
 
-  assert.match(planningScreen, /copy-weekly-feedback/);
-  assert.match(planningScreen, /clipboard\.setText/);
-  assert.match(planningScreen, /plan-patch-input/);
+  const conversation = read("android-app/app/src/main/java/io/s2qtech/shenk/CoachWorkspace.kt");
+  assert.doesNotMatch(planningScreen + conversation, /copy-weekly-feedback|clipboard\.setText|plan-patch-input/);
+  assert.match(conversation, /dialog = true/);
+  assert.match(conversation, /coach-confirm/);
+  assert.match(conversation, /确认更新日历/);
   assert.doesNotMatch(planningScreen, /Intent\.ACTION_SEND|share-weekly-feedback|分享到 ChatGPT/);
   assert.doesNotMatch(manifest, /android\.intent\.action\.SEND/);
   assert.doesNotMatch(mainActivity, /Intent\.ACTION_SEND|Intent\.EXTRA_TEXT/);
   assert.doesNotMatch(webApp, /<section class="settings-block mcp-connect-block">/);
-  assert.match(constraints, /按 \[ADR 0011\].*规范化摘要复制.*逐次确认和审计/);
-  assert.match(planningScreen, /testTag = "open-coach"/);
-  assert.deepEqual(guardrails.coachDelivery.transport, ["ecs_proposal", "clipboard"]);
+  assert.match(constraints, /按 \[ADR 0012\].*逐次确认和审计/);
+  assert.match(planningScreen, /CoachWorkspace/);
+  assert.deepEqual(guardrails.coachDelivery.transport, ["ecs_dialog"]);
   assert.equal(guardrails.coachDelivery.requiresPreviewAndConfirmation, true);
   assert.ok(guardrails.requiredInvariants.some((item) => item.id === "G-AI-003"));
 });

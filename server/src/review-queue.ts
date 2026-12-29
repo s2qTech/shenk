@@ -1,3 +1,6 @@
+import { reader } from "./coach-lookup.ts";
+import { fixedModel, supportsStrict } from "./coach-output.ts";
+import { research } from "./coach-evidence.ts";
 import { SqliteDatabase } from "./sqlite.ts";
 import { failure, type Boundary, type JsonObject, type Outcome } from "./boundary.ts";
 import type { Handler } from "./api.ts";
@@ -41,7 +44,9 @@ export class ReviewQueue {
     }
     const existing = this.existing(id, digest, body.retry);
     if (existing) return existing;
-    this.boundary.validateAiProvider(body);
+    const provider=this.boundary.validateAiProvider(body) as JsonObject;
+    const fixed = proposal && fixedModel((body.snapshot as JsonObject).coaching as JsonObject | undefined);
+    if (fixed && (!supportsStrict(provider) || provider.model !== fixed)) throw failure("invalid_ai_provider",400);
     if (!proposal) this.boundary.validateDailyReviewSnapshot(body.snapshot);
     const sealed = await this.boundary.sealDailyReviewPayload(this.env, id, body);
     return this.transaction(() => {
@@ -93,13 +98,12 @@ export class ReviewQueue {
       this.db.sql.prepare("UPDATE ecs_review_queue SET phase='QUEUED',generation=generation+1,lease_until=NULL WHERE phase='CLAIMED' AND lease_until<=?").run(now);
       const expired = this.db.sql.prepare("SELECT job_id,generation FROM ecs_review_queue WHERE phase='EXECUTING' AND lease_until<=?").all(now);
       for (const row of expired) {
-        this.db.sql.prepare("UPDATE ai_daily_review_jobs SET state='FAILED',error_code='ai_provider_execution_uncertain',upstream_requests=1,updated_at=? WHERE job_id=? AND state='RUNNING'").run(new Date(now).toISOString(), row.job_id);
+        this.db.sql.prepare("UPDATE ai_daily_review_jobs SET state='FAILED',error_code='ai_provider_execution_uncertain',upstream_requests=max(upstream_requests,1),updated_at=? WHERE job_id=? AND state='RUNNING'").run(new Date(now).toISOString(), row.job_id);
         this.db.sql.prepare("UPDATE ecs_review_queue SET phase='DONE',generation=generation+1,payload_ciphertext=NULL,outcome_ciphertext=NULL,lease_until=NULL WHERE job_id=? AND generation=?").run(row.job_id, row.generation);
       }
     });
   }
-  async processOne(generate = (body: JsonObject) => coachId.test(String(body.jobId))
-    ? generateCoach(body, this.boundary) : this.boundary.generateDailyReview(body)) {
+  async processOne(generate?:(body:JsonObject)=>Promise<Omit<Outcome,"state">>) {
     this.recover();
     await this.flushReady();
     const claim = this.claim();
@@ -117,8 +121,20 @@ export class ReviewQueue {
       return true;
     }
     if (!this.markExecuting(claim)) return true;
+    const beforeSecond=()=>{
+      const change=this.db.sql.prepare(`UPDATE ai_daily_review_jobs SET upstream_requests=2
+        WHERE job_id=? AND state='RUNNING' AND EXISTS (SELECT 1 FROM ecs_review_queue
+        WHERE job_id=? AND generation=? AND phase='EXECUTING' AND lease_until>?)`)
+        .run(claim.job_id,claim.job_id,claim.generation,Date.now());
+      if(!change.changes) throw failure("ai_provider_execution_uncertain",502);
+    };
     let outcome: Outcome;
-    try { outcome = { ...await generate(body), state: "SUCCEEDED" }; }
+    try {
+      const result=generate ? await generate(body) : coachId.test(String(body.jobId))
+        ? await generateCoach(body,this.boundary,research,reader(this.db.sql),beforeSecond)
+        : await this.boundary.generateDailyReview(body);
+      outcome={...result,state:"SUCCEEDED"};
+    }
     catch (error) {
       const metadata = error && typeof error === "object" ? error as JsonObject : {};
       outcome = { state: "FAILED", error: this.boundary.safeAiErrorCode(error), usage: metadata.usage, finishReason: String(metadata.finishReason || "") || null, upstreamRequests: Number(metadata.upstreamRequests || 1) };

@@ -65,6 +65,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import io.s2qtech.shenk.timer.GuidanceMode
+import io.s2qtech.shenk.timer.RuntimePart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
@@ -85,6 +89,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -151,11 +157,9 @@ fun TrainingRoute(
     val context = LocalContext.current
     val activity = context as Activity
     val scope = rememberCoroutineScope()
-    var voiceNotice by remember { mutableStateOf<String?>(null) }
+    val voice = (context.applicationContext as ShenkApplication).timerVoice
+    val voiceNotice by voice.notice.collectAsState()
     val timerPlatformActive = snapshot.state != TimerEngineState.IDLE
-    val cuePlayer = remember(timerPlatformActive) {
-        if (timerPlatformActive) TimerCuePlayer(context) { message -> voiceNotice = message } else null
-    }
     val callMonitor = remember(timerPlatformActive) {
         if (timerPlatformActive) TimerCallMonitor(context, coordinator::pauseForPhoneCall) else null
     }
@@ -199,9 +203,6 @@ fun TrainingRoute(
         }
         onLaunchConsumed()
     }
-    LaunchedEffect(coordinator, cuePlayer) {
-        cuePlayer?.let { player -> coordinator.cues.collect(player::speak) }
-    }
     LaunchedEffect(snapshot.state, snapshot.request?.sessionId) {
         if (snapshot.state == TimerEngineState.PREVIEW) {
             retainedPreviewSnapshot = snapshot
@@ -210,11 +211,11 @@ fun TrainingRoute(
             completion = coordinator.terminalFact()
         }
     }
-    DisposableEffect(cuePlayer, callMonitor) {
+    DisposableEffect(callMonitor) {
         callMonitor?.registerIfPermitted()
         onDispose {
             callMonitor?.close()
-            cuePlayer?.close()
+            if (coordinator.snapshot.value.state == TimerEngineState.PREVIEW) voice.cancel()
         }
     }
     DisposableEffect(snapshot.state) {
@@ -298,6 +299,7 @@ fun TrainingRoute(
                             add(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
+                    voice.cancel()
                     if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
                     coordinator.start()
                 },
@@ -349,6 +351,16 @@ internal fun RoutineLibraryScreen(
     onReturnToToday: () -> Unit,
 ) {
     val scenes = RoutineScene.entries
+    val app = LocalContext.current.applicationContext as ShenkApplication
+    val date = rememberCurrentDate()
+    val today by remember(app, date) { app.todayRepository.observe(date) }.collectAsState(initial = null)
+    val movementIds = today?.guidance?.movementIds.orEmpty()
+    var askForRoutine by remember { mutableStateOf(false) }
+    if (askForRoutine) ShenkModalBottomSheet(onDismissRequest = { askForRoutine = false }) {
+        CoachWorkspace(app.planCollaborationRepository, app.dailyReviewRepository,
+            { askForRoutine = false }, "返回训练",
+            initialMessage = "今天这几个动作怎么安排顺序、时长和休息？我想跟着计时练。")
+    }
     val scope = rememberCoroutineScope()
     val scenePager = rememberPagerState(
         initialPage = (preferredScene ?: RoutineScene.HOME).ordinal,
@@ -418,7 +430,22 @@ internal fun RoutineLibraryScreen(
                     .statusBarsPadding()
                     .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 4.dp),
             ) {
-                SpaceHeading("训练", "选择今天要执行的流程")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { SpaceHeading("训练", "选择今天的训练方案") }
+                    MovementBrowser()
+                }
+            }
+            if (movementIds.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item { Text("今日安排", style = MaterialTheme.typography.labelLarge) }
+                    if (today?.guidance?.routineId.isNullOrBlank()) {
+                        item { TextButton(onClick = { askForRoutine = true }) { Text("问教练怎么练") } }
+                    }
+                    items(movementIds) { MovementLink(it) }
+                }
             }
             TrainingScenePager(
                 pagerState = scenePager,
@@ -556,12 +583,7 @@ private fun RoutineScenePage(
         }
         if (routines.isEmpty()) {
             item {
-                ShenkStatePanel(
-                    title = "这个场景还没有可执行方案",
-                    message = "联网同步后会缓存 AI 管理的现行方案；本地不会用旧流程替代。",
-                    tone = ShenkStateTone.NEUTRAL,
-                    modifier = Modifier.fillMaxWidth().testTag("routine-scene-empty-${scene.name.lowercase()}"),
-                )
+                TrainingCoachStart(scene)
             }
         } else {
             items(routines, key = RoutineTemplate::id) { routine ->
@@ -746,7 +768,7 @@ private fun RoutinePreviewScreen(
         },
     ) { padding ->
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).statusBarsPadding(),
+            Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -760,22 +782,12 @@ private fun RoutinePreviewScreen(
                 Text(routine.title, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(7.dp))
                 Text(
-                    "${formatDuration(snapshot.totalPlannedSeconds)} · ${snapshot.logicalActionCount} 个逻辑动作",
+                    "${formatDuration(snapshot.totalPlannedSeconds)} · ${snapshot.logicalActionCount} 个动作",
                     color = MaterialTheme.colorScheme.secondary,
                     style = MaterialTheme.typography.bodyLarge,
                 )
-                Spacer(Modifier.height(20.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f),
-                    shape = RoundedCornerShape(17.dp),
-                ) {
-                    Text(
-                        "预览按逻辑动作分组；准备、换侧等执行细节会在计时时自动展开。点击动作可查看完整说明。",
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
-                        color = MaterialTheme.colorScheme.secondary,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
+                Spacer(Modifier.height(8.dp))
+                VoiceControls(snapshot)
             }
             items(routine.steps, key = RoutineStep::stepId) { step ->
                 ExercisePreviewCard(step, routine)
@@ -785,8 +797,73 @@ private fun RoutinePreviewScreen(
 }
 
 @Composable
+private fun VoiceControls(snapshot: TimerSnapshot) {
+    val voice = (LocalContext.current.applicationContext as ShenkApplication).timerVoice
+    val mode by voice.mode.collectAsState()
+    val warning by voice.notice.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("语音引导", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            TextButton(
+                onClick = { voice.preview(snapshot) },
+                modifier = Modifier.testTag("timer-voice-preview"),
+            ) {
+                Icon(Icons.Rounded.VolumeUp, null, Modifier.size(19.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("试听")
+            }
+        }
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .52f)).padding(4.dp)) {
+            GuidanceMode.entries.forEach { option ->
+                val active = option == mode
+                Surface(
+                    selected = active, onClick = { voice.change(option) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("voice-" + option.name),
+                    color = if (active) MaterialTheme.colorScheme.onBackground else androidx.compose.ui.graphics.Color.Transparent,
+                    contentColor = if (active) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurface,
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(option.label, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        Text(
+            warning ?: when (mode) {
+                GuidanceMode.COACH -> "动作开始时说一个要点，换边和休息前后给你提示。"
+                GuidanceMode.SHORT -> "只提醒动作切换、换边、休息和结束。"
+                GuidanceMode.OFF -> "只看屏幕，训练中可以随时打开语音。"
+            },
+            color = if (warning == null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun TimerSoundButton() {
+    val voice = (LocalContext.current.applicationContext as ShenkApplication).timerVoice
+    val mode by voice.mode.collectAsState()
+    val muted = mode == GuidanceMode.OFF
+    var last by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(GuidanceMode.COACH) }
+    IconButton(
+        onClick = {
+            if (!muted) last = mode
+            voice.change(if (muted) last else GuidanceMode.OFF)
+        },
+        modifier = Modifier.testTag("timer-sound"),
+    ) {
+        Icon(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+            contentDescription = if (muted) "打开语音" else "静音")
+    }
+}
+
+@Composable
 private fun ExercisePreviewCard(step: RoutineStep, routine: RoutineTemplate) {
     var expanded by remember(step.stepId) { mutableStateOf(false) }
+    val lesson = remember(step) { io.s2qtech.shenk.model.MovementLibrary.step(step.raw) }
     val runtime = remember(step, routine) { expandRoutine(routine).filter { it.sourceStepId == step.stepId } }
     Surface(
         modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
@@ -800,9 +877,11 @@ private fun ExercisePreviewCard(step: RoutineStep, routine: RoutineTemplate) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (lesson?.animated == true) PoseThumbnail(lesson.id, Modifier.size(78.dp, 64.dp))
                 Column(Modifier.weight(1f)) {
                     Text(step.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     step.dose?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
+                    lesson?.let { MovementLink(it.id, showTitle = false) }
                 }
                 Text(formatDuration(runtime.sumOf { it.seconds }), color = MaterialTheme.colorScheme.primary)
                 Icon(
@@ -815,9 +894,13 @@ private fun ExercisePreviewCard(step: RoutineStep, routine: RoutineTemplate) {
             AnimatedVisibility(expanded) {
                 Column {
                     Spacer(Modifier.height(14.dp))
-                    if (step.cues.isNotEmpty()) DetailList("动作要领", step.cues)
-                    if (step.warnings.isNotEmpty()) DetailList("注意事项", step.warnings)
-                    step.breath?.takeIf(String::isNotBlank)?.let { DetailList("呼吸", listOf(it)) }
+                    val cues = step.cues.ifEmpty { lesson?.cues.orEmpty() }
+                    if (cues.isNotEmpty()) DetailList("动作要领", cues)
+                    val warnings = step.warnings.ifEmpty { listOfNotNull(lesson?.points?.getOrNull(1)) }
+                    if (warnings.isNotEmpty()) DetailList("注意事项", warnings)
+                    (step.breath?.takeIf(String::isNotBlank) ?: lesson?.points?.getOrNull(2))?.let { DetailList("呼吸", listOf(it)) }
+                    if (cues.isEmpty() && warnings.isEmpty() && step.breath.isNullOrBlank() && runtime.size == 1)
+                        Text("按方案计时，保持自然呼吸。")
                     if (runtime.size > 1) {
                         Text("执行细节", fontWeight = FontWeight.SemiBold)
                         runtime.forEach { Text("${it.name} · ${formatDuration(it.seconds)}", color = MaterialTheme.colorScheme.secondary) }
@@ -848,6 +931,20 @@ private fun ActiveTimerScreen(
     val step = snapshot.currentStep
     val progress = step?.let { 1f - snapshot.currentStepRemainingMillis.toFloat() / (it.seconds * 1000f) } ?: 1f
     val nextLogicalStep = snapshot.nextLogicalStep()
+    var stopping by androidx.compose.runtime.saveable.rememberSaveable(snapshot.request?.sessionId) { mutableStateOf(false) }
+    val requestStop = {
+        if (snapshot.state == TimerEngineState.RUNNING) onPause()
+        stopping = true
+    }
+    if (stopping && snapshot.state == TimerEngineState.PAUSED) {
+        AlertDialog(
+            onDismissRequest = { stopping = false },
+            title = { Text("结束这次训练？") },
+            text = { Text("已练的时间会保留。结束后可以补充体感，也可以稍后再记。") },
+            confirmButton = { TextButton(onClick = { stopping = false; onStop() }) { Text("结束并查看") } },
+            dismissButton = { TextButton(onClick = { stopping = false }) { Text("保持暂停") } },
+        )
+    }
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -863,28 +960,34 @@ private fun ActiveTimerScreen(
                 onPause = onPause,
                 onPrevious = onPrevious,
                 onNext = onNext,
-                onStop = onStop,
+                onStop = requestStop,
                 onFinish = onFinish,
             )
         } else {
+            val small = maxHeight < 685.dp
+            val figure = step?.movementId?.let { io.s2qtech.shenk.model.MovementLibrary.byId[it] }
+                ?.takeIf { it.animated && step.phase !in setOf("rest", "休息") }
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 containerColor = MaterialTheme.colorScheme.background,
                 bottomBar = {
-                    TimerControlBar(snapshot, onPause, onPrevious, onNext, onStop, onFinish)
+                    TimerControlBar(snapshot, onPause, onPrevious, onNext, requestStop, onFinish)
                 },
             ) { padding ->
                 Column(
                     Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .statusBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TimerTopline(snapshot, Modifier.fillMaxWidth())
-                    TimerHero(snapshot, progress, Modifier.fillMaxWidth())
-                    TimerDetails(step, voiceNotice, Modifier.fillMaxWidth().weight(1f))
+                    TimerHero(snapshot, progress, Modifier.fillMaxWidth().weight(if (figure == null) 1f else 2.65f),
+                        compact = small, figure = figure)
+                    TimerDetails(step, voiceNotice, Modifier.fillMaxWidth().weight(1f),
+                        running = snapshot.state == TimerEngineState.RUNNING, showFigure = false) {
+                        if (snapshot.state == TimerEngineState.RUNNING) onPause()
+                    }
                     NextActionStrip(nextLogicalStep, Modifier.fillMaxWidth())
                 }
             }
@@ -937,6 +1040,8 @@ internal fun LandscapeActiveTimerScreen(
                     step = step,
                     voiceNotice = voiceNotice,
                     modifier = Modifier.weight(0.94f).fillMaxHeight(),
+                    running = snapshot.state == TimerEngineState.RUNNING,
+                    onDemonstrate = { if (snapshot.state == TimerEngineState.RUNNING) onPause() },
                 )
             }
         }
@@ -955,16 +1060,8 @@ internal fun LandscapeActiveTimerScreen(
 @Composable
 private fun TimerTopline(snapshot: TimerSnapshot, modifier: Modifier = Modifier) {
     val routineTitle = snapshot.request?.routine?.title ?: "训练"
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(18.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    Surface(modifier = modifier, color = MaterialTheme.colorScheme.background) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 routineTitle,
                 modifier = Modifier.weight(1f),
@@ -987,6 +1084,7 @@ private fun TimerTopline(snapshot: TimerSnapshot, modifier: Modifier = Modifier)
                 maxLines = 1,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
             )
+            TimerSoundButton()
         }
     }
 }
@@ -1004,8 +1102,8 @@ private fun TimerControlBar(
     val terminal = snapshot.state in TERMINAL_TIMER_STATES
     Surface(
         tonalElevation = 0.dp,
-        shadowElevation = 3.dp,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        shadowElevation = 0.dp,
+        color = MaterialTheme.colorScheme.background,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
         Row(
@@ -1013,17 +1111,17 @@ private fun TimerControlBar(
             horizontalArrangement = Arrangement.spacedBy(9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedIconButton(
+            IconButton(
                 onClick = onPrevious,
                 enabled = active && snapshot.currentStepIndex > 0,
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(50.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50)),
             ) {
                 Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一个动作")
             }
             Button(
                 onClick = if (terminal) onFinish else onPause,
                 modifier = Modifier.weight(1.45f).heightIn(min = 60.dp),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(50),
             ) {
                 when (snapshot.state) {
                     TimerEngineState.RUNNING -> {
@@ -1039,19 +1137,19 @@ private fun TimerControlBar(
                     else -> Text("补训练记录", maxLines = 1)
                 }
             }
-            OutlinedIconButton(
+            IconButton(
                 onClick = onNext,
                 enabled = active,
-                modifier = Modifier.size(52.dp),
+                modifier = Modifier.size(50.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50)),
             ) {
                 Icon(Icons.Rounded.SkipNext, contentDescription = "下一个动作")
             }
-            FilledIconButton(
+            IconButton(
                 onClick = onStop,
                 enabled = active,
                 modifier = Modifier.size(52.dp),
             ) {
-                Icon(Icons.Rounded.StopCircle, contentDescription = "结束训练")
+                Icon(Icons.Rounded.StopCircle, contentDescription = "结束训练", tint = MaterialTheme.colorScheme.secondary)
             }
         }
     }
@@ -1138,40 +1236,46 @@ private fun TimerHero(
     progress: Float,
     modifier: Modifier,
     compact: Boolean = false,
+    figure: io.s2qtech.shenk.model.Movement? = null,
 ) {
-    Surface(modifier = modifier.testTag("timer-hero"), color = MaterialTheme.colorScheme.background, shape = RoundedCornerShape(0.dp)) {
+    val step = snapshot.currentStep
+    val phase = when {
+        snapshot.state in TERMINAL_TIMER_STATES -> "已结束"
+        snapshot.state == TimerEngineState.PAUSED -> listOfNotNull("已暂停", step?.side).joinToString(" · ")
+        step?.part == RuntimePart.PREPARE -> snapshot.nextStep?.side?.let { "准备 · 先做$it" } ?: "准备"
+        step?.part == RuntimePart.SWITCH -> "换边"
+        step?.part == RuntimePart.SIDE -> listOfNotNull(step.side ?: "单侧练习",
+            snapshot.nextStep?.takeIf { it.logicalIndex == step.logicalIndex && it.side != null }?.let { "接着换${it.side}" }
+        ).joinToString(" · ")
+        else -> step?.phase?.takeIf { it.any { ch -> ch in '一'..'龥' } } ?: "训练中"
+    }
+    val title = when (step?.part) {
+        RuntimePart.SWITCH -> step.speechText
+        RuntimePart.PREPARE, RuntimePart.SIDE -> step.name.substringAfter("：")
+        else -> step?.name ?: "训练完成"
+    }
+    val palette = MaterialTheme.colorScheme
+    val paused = snapshot.state == TimerEngineState.PAUSED
+    val accent = if (paused) palette.secondary else Color(0xFFFA7545)
+    Surface(modifier = modifier.testTag("timer-hero"), color = palette.surface, shape = RoundedCornerShape(28.dp)) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = if (compact) 2.dp else 8.dp),
+            Modifier.fillMaxSize()
+                .background(Brush.linearGradient(listOf(palette.primaryContainer.copy(alpha = .84f), palette.surfaceVariant.copy(alpha = .34f), palette.surface)))
+                .padding(horizontal = 18.dp, vertical = if (compact) 9.dp else 15.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            Surface(
-                color = if (snapshot.state == TimerEngineState.PAUSED) {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f)
-                },
-                shape = RoundedCornerShape(50),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 13.dp, vertical = if (compact) 5.dp else 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Surface(
-                        modifier = Modifier.size(7.dp),
-                        color = if (snapshot.state == TimerEngineState.PAUSED) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(50),
-                    ) {}
-                    Text(
-                        if (snapshot.state == TimerEngineState.PAUSED) "已暂停" else "训练中",
-                        color = if (snapshot.state == TimerEngineState.PAUSED) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.size(7.dp).background(accent, RoundedCornerShape(50)))
+                Text(phase, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
-            Spacer(Modifier.height(if (compact) 7.dp else 15.dp))
+            if (figure != null && step != null) androidx.compose.runtime.key(step.runtimeIndex, figure.id) {
+                TimerFigure(figure, !paused && step.part in setOf(RuntimePart.ACTION, RuntimePart.SIDE),
+                    Modifier.weight(1f).padding(vertical = 3.dp))
+            }
+            Spacer(Modifier.height(if (figure != null) 2.dp else 8.dp))
             Text(
-                snapshot.currentStep?.name ?: "训练完成",
+                title,
                 style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = if (compact) 1 else 2,
@@ -1179,26 +1283,21 @@ private fun TimerHero(
             )
             Spacer(Modifier.height(if (compact) 2.dp else 5.dp))
             Text(
-                "第 ${snapshot.currentLogicalAction} 项，共 ${snapshot.logicalActionCount} 项",
-                color = MaterialTheme.colorScheme.secondary,
-                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-            )
-            Text(
                 formatClock(snapshot.remainingSeconds),
                 modifier = Modifier.align(Alignment.CenterHorizontally),
                 style = MaterialTheme.typography.displayLarge.copy(
-                    fontSize = if (compact) 58.sp else 84.sp,
-                    lineHeight = if (compact) 60.sp else 88.sp,
+                    fontSize = if (compact || snapshot.remainingSeconds >= 3600) 52.sp else 78.sp,
+                    lineHeight = if (compact || snapshot.remainingSeconds >= 3600) 58.sp else 88.sp,
                     letterSpacing = if (compact) (-2).sp else (-3).sp,
                     fontWeight = FontWeight.Bold,
                     fontFeatureSettings = "tnum",
                 ),
                 maxLines = 1,
             )
-            LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
-            )
+            Spacer(Modifier.height(5.dp))
+            Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(palette.outlineVariant)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).background(accent, RoundedCornerShape(50)))
+            }
         }
     }
 }
@@ -1226,7 +1325,7 @@ private fun NextActionStrip(next: RuntimeStep?, modifier: Modifier) {
             Column(Modifier.weight(1f)) {
                 Text("接下来", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 Text(
-                    next?.name ?: "这是最后一项",
+                    next?.name?.removePrefix("准备：") ?: "这是最后一项",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1241,10 +1340,14 @@ private fun NextActionStrip(next: RuntimeStep?, modifier: Modifier) {
 }
 
 @Composable
-private fun TimerDetails(step: RuntimeStep?, voiceNotice: String?, modifier: Modifier) {
-    val cues = step?.cues.orEmpty()
-    val breath = step?.breath?.takeIf(String::isNotBlank)
+private fun TimerDetails(step: RuntimeStep?, voiceNotice: String?, modifier: Modifier, running: Boolean,
+                         showFigure: Boolean = true, onDemonstrate: () -> Unit) {
+    val lesson = step?.movementId?.let { io.s2qtech.shenk.model.MovementLibrary.byId[it] }
+    val cues = step?.cues.orEmpty().ifEmpty { lesson?.cues.orEmpty() }
+    val breath = step?.breath?.takeIf(String::isNotBlank) ?: lesson?.points?.getOrNull(2)
     val warnings = step?.warnings.orEmpty()
+    val form = lesson?.points?.firstOrNull()?.takeUnless { it in cues }
+    val correction = lesson?.points?.getOrNull(1)?.takeIf { warnings.isEmpty() && it !in cues }
     Surface(
         modifier = modifier.testTag("timer-details"),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
@@ -1252,7 +1355,8 @@ private fun TimerDetails(step: RuntimeStep?, voiceNotice: String?, modifier: Mod
     ) {
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            state = androidx.compose.runtime.key(step?.runtimeIndex) { androidx.compose.foundation.lazy.rememberLazyListState() },
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             voiceNotice?.let { notice ->
@@ -1270,16 +1374,25 @@ private fun TimerDetails(step: RuntimeStep?, voiceNotice: String?, modifier: Mod
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(9.dp))
-                    Text("动作要领", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    Text("动作要领", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    lesson?.let { MovementLink(it.id, onDemonstrate, showTitle = false) }
+                }
+            }
+            if (showFigure && lesson?.animated == true && step.phase !in setOf("rest", "休息")) {
+                item(key = "figure-${lesson.id}-${step.runtimeIndex}") {
+                    TimerFigure(lesson, running && step.part in setOf(RuntimePart.ACTION, RuntimePart.SIDE),
+                        Modifier.height(178.dp))
                 }
             }
             if (cues.isEmpty()) {
                 item { Text("保持稳定、自然呼吸。", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodyMedium) }
             } else {
-                items(cues) { cue -> Text(cue, style = MaterialTheme.typography.bodyMedium) }
+                items(cues) { cue -> Text(cue, style = MaterialTheme.typography.bodyLarge) }
             }
-            breath?.let {
-                item { Text("呼吸：$breath", color = MaterialTheme.colorScheme.primary) }
+            breath?.let { item { Text("呼吸　" + it.removePrefix("呼吸："), color = MaterialTheme.colorScheme.tertiary) } }
+            if (showFigure || !running) {
+                form?.let { item { Text("姿势　$it", style = MaterialTheme.typography.bodyMedium) } }
+                correction?.let { item { Text("调整　$it", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary) } }
             }
             if (warnings.isNotEmpty()) {
                 item {
@@ -1305,8 +1418,8 @@ private fun PostWorkoutSheet(
     onSave: (TrainingLog) -> Unit,
 ) {
     var heartRate by remember(session.id) { mutableStateOf("") }
-    var effort by remember(session.id) { mutableStateOf(5f) }
-    var result by remember(session.id) { mutableStateOf("合适") }
+    var effort by remember(session.id) { mutableStateOf<Float?>(null) }
+    var result by remember(session.id) { mutableStateOf<String?>(null) }
     var notes by remember(session.id) { mutableStateOf("") }
     val title = session.routineSnapshot["title"]?.jsonPrimitive?.content ?: "训练"
     val completedActions = session.stepResults.count { it.completed }
@@ -1337,8 +1450,8 @@ private fun PostWorkoutSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("计时事实已保存", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text("完成训练", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                Text("已保留本次计时", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(if (session.completion == "completed") "训练完成" else "训练已结束", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 Text("$title · ${formatDuration(session.actualSeconds)}", color = MaterialTheme.colorScheme.secondary)
             }
             Surface(
@@ -1363,18 +1476,26 @@ private fun PostWorkoutSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Column {
-                Text("体感强度 ${effort.toInt()} / 10", fontWeight = FontWeight.SemiBold)
-                Slider(value = effort, onValueChange = { effort = it }, valueRange = 1f..10f, steps = 8)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("体感强度", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { effort = if (effort == null) 5f else null }) {
+                        Text(if (effort == null) "补充评分" else "清除评分")
+                    }
+                }
+                effort?.let { value ->
+                    Text(value.toInt().toString() + " / 10")
+                    Slider(value = value, onValueChange = { effort = it }, valueRange = 1f..10f, steps = 8)
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("轻松", "合适", "吃力").forEach { value ->
-                    if (value == result) Button(onClick = { result = value }, modifier = Modifier.weight(1f)) { Text(value) }
+                    if (value == result) Button(onClick = { result = null }, modifier = Modifier.weight(1f)) { Text(value) }
                     else FilledTonalButton(onClick = { result = value }, modifier = Modifier.weight(1f)) { Text(value) }
                 }
             }
             OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("备注（可选）") }, minLines = 2, modifier = Modifier.fillMaxWidth())
             Text(
-                "正式训练记录将在确认后保存；选择稍后补充只会保留上面的计时事实。",
+                "确认后计入训练记录。也可以稍后从训练页补充。",
                 color = MaterialTheme.colorScheme.secondary,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -1390,7 +1511,7 @@ private fun PostWorkoutSheet(
                             title = title,
                             durationSec = session.actualSeconds,
                             averageHeartRate = heartRate.toIntOrNull(),
-                            perceivedEffort = effort.toInt(),
+                            perceivedEffort = effort?.toInt(),
                             subjectiveResult = result,
                             notes = notes.takeIf(String::isNotBlank),
                             timerSessionId = session.id,

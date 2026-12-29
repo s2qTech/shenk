@@ -42,6 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.s2qtech.shenk.sync.AiProviderSettings
+import io.s2qtech.shenk.sync.OPENAI_URL
+import io.s2qtech.shenk.sync.ASTRA_MODEL
 import io.s2qtech.shenk.sync.AiProviderConnectionException
 import io.s2qtech.shenk.sync.AiProviderConnectionFailure
 import io.s2qtech.shenk.sync.DailyReviewRepository
@@ -71,8 +73,8 @@ fun AppSettingsSheet(
         SheetHeader("设置", "提醒、AI 服务与本机数据")
         Spacer(Modifier.height(2.dp))
         SecondaryActionRow(Icons.Rounded.Alarm, "提醒", "晨起、午间和周复盘", onReminders, testTag = "settings-reminders")
-        SecondaryActionRow(Icons.Rounded.AutoAwesome, "AI 服务", "身刻教练与每日简评", onAiService, testTag = "settings-ai")
-        SecondaryActionRow(Icons.Rounded.Storage, "数据备份", "导出或安全合并业务记录", onBackup, testTag = "settings-backup")
+        SecondaryActionRow(Icons.Rounded.AutoAwesome, "AI 服务", "教练性格、回答风格与模型", onAiService, testTag = "settings-ai")
+        SecondaryActionRow(Icons.Rounded.Storage, "数据备份", "保存备份或恢复记录", onBackup, testTag = "settings-backup")
         SecondaryActionRow(
             Icons.Rounded.SystemUpdate,
             "下载更新",
@@ -126,12 +128,12 @@ fun DataBackupSheet(
             onClick = onExport,
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-        ) { Text(if (busy) "正在处理" else "导出 JSON 备份") }
+        ) { Text(if (busy) "正在处理" else "保存备份") }
         OutlinedButton(
             onClick = onImport,
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-        ) { Text("从 JSON 安全恢复") }
+        ) { Text("从备份恢复") }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -144,7 +146,9 @@ fun AiProviderSettingsSheet(repository: DailyReviewRepository, onMessage: (Strin
     var compatible by remember { mutableStateOf(false) }
     var endpoint by remember { mutableStateOf("") }
     var model by remember { mutableStateOf("") }
-    val settings = if (compatible) AiProviderSettings("openai_compatible", endpoint.trim().trimEnd('/'), model.trim())
+    var high by remember { mutableStateOf(false) }
+    val settings = if (compatible) AiProviderSettings("openai_compatible", endpoint.trim().trimEnd('/'),
+        if (high) ASTRA_MODEL else model.trim(), astraHigh = high)
         else AiProviderSettings()
     var hasKey by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
@@ -154,14 +158,21 @@ fun AiProviderSettingsSheet(repository: DailyReviewRepository, onMessage: (Strin
     var success by remember { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(Unit) {
-        saved = repository.providerSettings()
+        saved = repository.providerSettings().forCoach()
         compatible = saved.provider == "openai_compatible"
         if (compatible) {
             endpoint = saved.baseUrl
             model = saved.model
+            high = saved.astraHigh
         }
         hasKey = repository.hasProviderKey()
         editing = !hasKey
+        if (!hasKey) {
+            compatible = true
+            endpoint = OPENAI_URL
+            model = ASTRA_MODEL
+            high = true
+        }
     }
 
     Column(
@@ -171,33 +182,76 @@ fun AiProviderSettingsSheet(repository: DailyReviewRepository, onMessage: (Strin
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 22.dp, vertical = 8.dp),
     ) {
-        SheetHeader("AI 服务", "每日简评和调整草案使用同一个模型。")
+        SheetHeader("AI 服务", "教练对话和每日简评共用服务。密钥与风格偏好只保存在本机。")
+        var voice by remember { mutableStateOf<Pair<String, String>?>(null) }
+        LaunchedEffect(repository) { voice = repository.coachStyle() }
+        voice?.let { current ->
+            fun save(tone: String, detail: String) {
+                scope.launch {
+                    runCatching { repository.setCoachStyle(tone, detail) }
+                        .onSuccess { voice = tone to detail }
+                        .onFailure { onMessage("偏好没有保存，请重试") }
+                }
+            }
+            CoachChoice("教练性格", listOf("steady" to "沉稳", "warm" to "鼓励", "direct" to "直率"), current.first) {
+                save(it, current.second)
+            }
+            CoachChoice("回答风格", listOf("short" to "简明", "explain" to "详细讲解"), current.second) {
+                save(current.first, it)
+            }
+        }
         Spacer(Modifier.height(14.dp))
         CoachIdentity(
-            title = dailyReviewModelLabel(saved.model),
+            title = when {
+                saved.astraHigh -> "OpenAI · Astra High"
+                else -> dailyReviewModelLabel(saved.model)
+            },
+            model = saved.model,
             subtitle = if (hasKey) saved.baseUrl else "尚未配置 API Key",
         )
 
         if (editing) {
             Spacer(Modifier.height(16.dp))
-            OutlinedButton(
-                onClick = {
-                    compatible = !compatible
-                    apiKey = ""
-                    status = null
-                },
-                enabled = !busy, modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (compatible) "使用默认 DeepSeek" else "使用其他兼容模型") }
+            Text("共用身刻教练规则、动作库和确认流程。模型理解和表达会有差异。OpenAI API 单独计费，需要 API 密钥。",
+                style = MaterialTheme.typography.bodyMedium)
+            val openAiUrl = OPENAI_URL
+            val choice = if (!compatible) 0 else if (endpoint.trimEnd('/') == openAiUrl) 1 else 2
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("DeepSeek", "OpenAI", "其他兼容").forEachIndexed { index, label ->
+                    androidx.compose.material3.FilterChip(
+                        selected = index == choice, enabled = !busy,
+                        onClick = {
+                            if (index != choice) {
+                                compatible = index != 0
+                                endpoint = if (index == 1) openAiUrl else ""
+                                high = index == 1
+                                model = if (index == 1) saved.model.takeIf { saved.baseUrl == OPENAI_URL } ?: ASTRA_MODEL else ""
+                                apiKey = ""
+                                status = null
+                            }
+                        },
+                        label = { Text(label) },
+                    )
+                }
+            }
             if (compatible) {
                 Spacer(Modifier.height(12.dp))
                 Text("需要支持 Chat Completions 和 JSON 输出。生成时，所选服务会收到本次所需的训练与身体记录。",
                     style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(value = endpoint, onValueChange = { endpoint = it; apiKey = "" },
+                OutlinedTextField(value = endpoint, onValueChange = { endpoint = it; apiKey = ""; high = false },
                     label = { Text("服务地址") }, placeholder = { Text("https://…/v1") },
                     singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value = model, onValueChange = { model = it.trim() },
+                if (choice == 1) {
+                    CoachChoice("教练模型", listOf("high" to "Astra High", "custom" to "自选"),
+                        if (high) "high" else "custom", enabled = !busy) {
+                        high = it == "high"
+                    }
+                    if (high) Text("教练固定用 Astra High。需要时会把已同步的历史摘要发给 OpenAI，用通用词查 Europe PMC。直接回答调用一次，查询后最多两次，按用量计费。每日简评单独生成。",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (!high) OutlinedTextField(value = model, onValueChange = { model = it.trim() },
                     label = { Text("模型 ID") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
             }
             Spacer(Modifier.height(16.dp))
@@ -206,7 +260,7 @@ fun AiProviderSettingsSheet(repository: DailyReviewRepository, onMessage: (Strin
                 enabled = !busy,
                 onValueChange = { apiKey = it },
                 label = { Text(if (hasKey) "新 API Key" else "API Key") },
-                supportingText = { Text(if (settings != saved) "更换服务或模型后，请输入对应的密钥" else "密钥在本机加密保存，测试失败保留原配置") },
+                supportingText = { Text(if (hasKey && settings.canReuseKey(saved)) "留空沿用本机密钥，测试失败保留原配置" else "请输入对应服务的密钥") },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -262,7 +316,7 @@ fun AiProviderSettingsSheet(repository: DailyReviewRepository, onMessage: (Strin
                         }
                     }
                 },
-                enabled = !busy && settings.configured && ((hasKey && settings == saved) || apiKey.isNotBlank()),
+                enabled = !busy && settings.configured && ((hasKey && settings.canReuseKey(saved)) || apiKey.isNotBlank()),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
             ) {
                 if (busy) {
@@ -312,4 +366,15 @@ fun AiProviderSettingsSheet(repository: DailyReviewRepository, onMessage: (Strin
 @Composable
 internal fun SheetHeader(title: String, subtitle: String) {
     SpaceHeading(title, subtitle)
+}
+
+@Composable
+private fun CoachChoice(title: String, items: List<Pair<String,String>>, value: String, enabled: Boolean = true, select: (String) -> Unit) {
+    Spacer(Modifier.height(14.dp))
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.forEach { (key, name) ->
+            androidx.compose.material3.FilterChip(selected = value == key, enabled = enabled, onClick = { select(key) }, label = { Text(name) })
+        }
+    }
 }

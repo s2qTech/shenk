@@ -26,6 +26,7 @@ data class RuntimeStep(
     val cues: List<String>,
     val warnings: List<String>,
     val breath: String?,
+    val movementId: String? = null,
 )
 
 data class TimerPreviewRequest(
@@ -330,6 +331,7 @@ private fun expandStep(step: RoutineStep, logicalIndex: Int): List<RuntimeStep> 
         cues = step.cues,
         warnings = step.warnings,
         breath = step.breath,
+        movementId = io.s2qtech.shenk.model.MovementLibrary.step(step.raw)?.id,
     )
 
     val execution = step.execution

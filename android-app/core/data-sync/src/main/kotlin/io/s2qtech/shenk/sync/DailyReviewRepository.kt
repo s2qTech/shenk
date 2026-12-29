@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.Json
@@ -189,10 +190,16 @@ class DailyReviewRepository(
             ?: return AiProviderSettings() to secrets.get(SecretName.AI_PROVIDER_KEY)
         val data = json.parseToJsonElement(value).jsonObject
         val settings = AiProviderSettings(data.getValue("id").jsonPrimitive.content,
-            data.getValue("baseUrl").jsonPrimitive.content, data.getValue("model").jsonPrimitive.content)
+            data.getValue("baseUrl").jsonPrimitive.content, data.getValue("model").jsonPrimitive.content,
+            autoRoute = data["autoRoute"] == JsonPrimitive(true),
+            solHigh = data["solHigh"] == JsonPrimitive(true),
+            astraHigh = data["astraHigh"] == JsonPrimitive(true))
         require(settings.configured)
         return settings to data.getValue("apiKey").jsonPrimitive.content
     }
+
+    suspend fun coachStyle() = preferences.coachStyle()
+    suspend fun setCoachStyle(tone: String, detail: String) = preferences.setCoachStyle(tone, detail)
 
     suspend fun providerSettings(): AiProviderSettings = providerProfile().first
 
@@ -204,7 +211,7 @@ class DailyReviewRepository(
         val token = secrets.get(SecretName.SHENK_TOKEN) ?: error("cloud_not_configured")
         require(settings.configured) { "invalid_ai_provider_configuration" }
         val (previous, currentKey) = providerProfile()
-        val candidate = candidateApiKey?.trim()?.takeIf { it.isNotEmpty() } ?: currentKey?.takeIf { settings == previous }
+        val candidate = candidateApiKey?.trim()?.takeIf { it.isNotEmpty() } ?: currentKey?.takeIf { settings.canReuseKey(previous) }
             ?: error("ai_key_missing")
         val api = apiFor(endpoint.apiBase, token)
         val response = try {
@@ -218,7 +225,13 @@ class DailyReviewRepository(
             response.string("provider") == settings.provider && response.string("model") == settings.model
         if (succeeded) {
             check(previous == settings || !database.aiReviewJobs().hasOutstanding()) { "ai_jobs_pending" }
-            secrets.put(SecretName.AI_PROVIDER_PROFILE, providerRequest(settings, candidate).getValue("provider").toString())
+            val local = buildJsonObject {
+                providerRequest(settings, candidate).getValue("provider").jsonObject.forEach(::put)
+                if (settings.autoRoute) put("autoRoute", JsonPrimitive(true))
+                if (settings.astraHigh) put("astraHigh", JsonPrimitive(true))
+                if (settings.solHigh) put("solHigh", JsonPrimitive(true))
+            }
+            secrets.put(SecretName.AI_PROVIDER_PROFILE, local.toString())
         }
         return succeeded
     }
@@ -273,8 +286,11 @@ class DailyReviewRepository(
                 if (todayCheckin.data.int("fatigue") == null) add("疲劳")
             }
         }
+        val (tone, detail) = coachStyle()
         val snapshot = buildJsonObject {
             put("schema", JsonPrimitive("daily_review_snapshot"))
+            put("tone", JsonPrimitive(tone))
+            put("detail", JsonPrimitive(detail))
             put("reviewPolicyVersion", JsonPrimitive(3))
             put("contractVersion", JsonPrimitive(ContractVersion.PLANNED))
             put("date", JsonPrimitive(date.toString()))
@@ -506,19 +522,26 @@ class DailyReviewRepository(
     }
 
     suspend fun propose(request: CoachRequest, retryFailed: Boolean = false): CoachResult {
-        val input = buildCoachContext(records.allRecords(), request, LocalDate.now())
+        val (tone, detail) = coachStyle()
         val client = configuredClient()
+        val settings = if (request.dialog) client.settings.forCoach() else client.settings
+        val input = withContext(Dispatchers.Default) {
+            val (all, pending) = records.coachRecords()
+            buildCoachContext(all, request.copy(tone = tone, detail = detail, pending = pending,
+                autoRoute = settings.autoRoute, solHigh = settings.solHigh, astraHigh = settings.astraHigh), LocalDate.now())
+        }
         val api = client.api as EcsCoachApi
-        val hash = input.jobKey(client.settings.provider, client.settings.model, client.settings.baseUrl)
+        val hash = input.jobKey(settings.provider, settings.model, settings.baseUrl)
         val jobId = "coach_$hash"
         val body = buildJsonObject {
-            providerRequest(client.settings, client.key).forEach(::put)
+            providerRequest(settings, client.key).forEach(::put)
             put("snapshot", input.snapshot)
             put("jobId", JsonPrimitive(jobId))
             put("inputDigest", JsonPrimitive("sha256:$hash"))
             if (retryFailed) put("retry", JsonPrimitive(true))
         }
-        return withTimeout(180_000) {
+        // Two devices can queue behind each other on the single executor.
+        return withTimeout(if (settings.astraHigh && request.dialog) 330_000L else 180_000L) {
             var response = api.submitCoach(body)
             while (response.string("state") == "RUNNING") {
                 check(response.string("jobId") == jobId)
@@ -528,8 +551,37 @@ class DailyReviewRepository(
             check(response.string("jobId") == jobId)
             if (response.string("state") == "FAILED") throw CoachGenerationFailed(response.string("error"))
             check(response.string("state") == "SUCCEEDED")
-            coachResult(input, response.getValue("proposal").jsonObject, jobId, Instant.parse(nowInstant()))
+            val usage = response["usage"] as? JsonObject
+            val sources = if (settings.astraHigh) lookupLabel(usage?.get("coachLookup") as? JsonObject) else null
+            val model = if (!settings.astraHigh && !settings.autoRoute) null else when (usage?.string("coachModel")) {
+                SOL_MODEL -> "Sol"
+                ASTRA_MODEL -> if (settings.astraHigh) "Astra High" else "Astra"
+                else -> null
+            }
+            when (val result = coachResult(input, response.getValue("proposal").jsonObject, jobId, Instant.parse(nowInstant()))) {
+                is CoachResult.Advice -> result.copy(coachModel = model, lookupLabel = sources)
+                is CoachResult.Draft -> result.copy(coachModel = model, lookupLabel = sources)
+                else -> result
+            }
         }
+    }
+
+    // Only server counts and public identifiers. CoachTurn only contains reply.text.
+    private fun lookupLabel(trace: JsonObject?): String? {
+        if (trace == null) return null
+        fun count(key: String, max: Int) = (trace[key] as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..max } ?: 0
+        val history = count("history", 4)
+        val blocked = count("blocked", history)
+        val searches = count("searches", 2)
+        val ids = (trace["pmids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .filter { Regex("[0-9]{6,9}").matches(it) }.distinct().take(4)
+        return buildList {
+            if (history > blocked) add("已查历史 " + (history - blocked) + " 项")
+            if (blocked > 0) add("有 " + blocked + " 项历史暂不可用")
+            if (ids.isNotEmpty()) add("PMID " + ids.joinToString("、"))
+            if (count("unavailable", searches) > 0) add("文献检索未完成")
+            else if (searches > 0 && ids.isEmpty()) add("未查到匹配文献")
+        }.joinToString(" · ").ifEmpty { null }
     }
 
     private suspend fun configuredClient(): ConfiguredClient {

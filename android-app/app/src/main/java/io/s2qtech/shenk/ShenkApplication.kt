@@ -65,8 +65,12 @@ class ShenkApplication : Application() {
         )
     }
 
+    internal val timerVoice by lazy { TimerVoice(this) }
+
     val nativeTimerCoordinator: NativeTimerCoordinator by lazy {
-        NativeTimerCoordinator(this, timerSessionRepository, applicationScope)
+        NativeTimerCoordinator(this, timerSessionRepository, applicationScope).also {
+            timerVoice.observe(it.snapshot, applicationScope)
+        }
     }
 
     val appUpdateManager: AppUpdateManager by lazy {

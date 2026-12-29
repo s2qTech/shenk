@@ -118,6 +118,7 @@ fun CalendarScreen(
     var editing by remember { mutableStateOf<TrainingLog?>(null) }
     var creating by remember { mutableStateOf(false) }
     var reviewing by remember { mutableStateOf(false) }
+    var coaching by remember { mutableStateOf(false) }
     var configuringAi by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -245,11 +246,18 @@ fun CalendarScreen(
                 selectedDate = null
                 editing = null
                 creating = false
+                coaching = false
                 reviewing = false
                 configuringAi = false
             },
         ) {
             when {
+                coaching -> CoachWorkspace(
+                    (context.applicationContext as ShenkApplication).planCollaborationRepository,
+                    dailyReviewRepository, onBack = { coaching = false },
+                    backLabel = if (reviewing) "返回当日简评" else "返回当天详情",
+                    focusDate = date,
+                )
                 configuringAi -> Column {
                     TextButton(
                         onClick = {
@@ -276,6 +284,7 @@ fun CalendarScreen(
                     },
                     onMessage = { message -> scope.launch { snackbar.showSnackbar(message) } },
                     onBack = { reviewing = false },
+                    onCoach = { coaching = true },
                 )
                 editing != null -> TrainingLogEditorSheet(
                     date = date,
@@ -333,6 +342,8 @@ fun CalendarScreen(
                     onEdit = { editing = it },
                     onCreate = { creating = true },
                     onOpenReview = { reviewing = true },
+                    onCoach = { coaching = true },
+                    future = date > today,
                 )
             }
         }
@@ -575,6 +586,8 @@ private fun DayDetails(
     onEdit: (TrainingLog) -> Unit,
     onCreate: () -> Unit,
     onOpenReview: () -> Unit,
+    onCoach: () -> Unit,
+    future: Boolean,
 ) {
     Column(
         Modifier
@@ -634,12 +647,16 @@ private fun DayDetails(
                 )
             }
         }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = onCoach, modifier = Modifier.fillMaxWidth()) {
+            Text(if (future) "和教练安排这一天" else "和教练聊聊这一天")
+        }
         if (canEdit && details.actualLogs.isEmpty()) {
             Spacer(Modifier.height(18.dp))
             OutlinedButton(onClick = onCreate, modifier = Modifier.fillMaxWidth()) {
                 Text("补一条训练记录")
             }
-        } else if (!canEdit && details.actualLogs.isEmpty()) {
+        } else if (!canEdit && !future && details.actualLogs.isEmpty()) {
             Spacer(Modifier.height(14.dp))
             Text("训练记录已超过可修正范围。", color = MaterialTheme.colorScheme.outline)
         }
@@ -748,6 +765,7 @@ private fun GuidanceSummary(
             Text(label, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
             Text(guidance.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             guidance.estimatedMinutes?.let { Text("约 $it 分钟", color = MaterialTheme.colorScheme.secondary) }
+            MovementLinks(guidance.movementIds)
             guidance.note?.takeIf(String::isNotBlank)?.let {
                 Spacer(Modifier.height(8.dp))
                 Text(it, color = MaterialTheme.colorScheme.secondary, maxLines = 3, overflow = TextOverflow.Ellipsis)

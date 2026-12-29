@@ -36,6 +36,7 @@ function loadWorker(fetchImpl = fetch, runtime = {}) {
   vm.createContext(context);
   vm.runInContext(source, context, { filename: workerPath });
   context.__worker.DailyReviewWorkflow = context.__DailyReviewWorkflow;
+  context.__worker.callCompatibleAi = context.callCompatibleAi;
   return context.__worker;
 }
 
@@ -185,6 +186,21 @@ async function run() {
   assert.equal(upstreamBody.max_tokens, 32);
   assert.deepEqual(upstreamBody.thinking, { type: "disabled" });
   assert.ok(upstreamRequest.options.signal);
+  const official = await worker.fetch(
+    request("https://worker.example/api/ai/connection-test", {
+      method: "POST",
+      headers: { Authorization: "Bearer valid", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: { id: "openai_compatible", baseUrl: "https://api.openai.com/v1", model: "gpt-5-mini", apiKey: "fixture-secret" }
+      })
+    }), { SHENK_TOKEN: "valid" }
+  );
+  assert.equal(official.status, 200);
+  const openai = JSON.parse(upstreamRequest.options.body);
+  assert.equal(upstreamRequest.url, "https://api.openai.com/v1/chat/completions");
+  assert.equal(openai.reasoning_effort, "low");
+  assert.equal(openai.max_completion_tokens, 256);
+  for (const key of ["max_tokens", "temperature", "thinking"]) assert.equal(key in openai, false);
 }
 
 {
@@ -1034,6 +1050,48 @@ async function run() {
   assert.equal(apkResponse.headers.get("Content-Type"), "application/vnd.android.package-archive");
   assert.equal(apkResponse.headers.get("Cache-Control"), "private, no-store");
   assert.deepEqual(new Uint8Array(await apkResponse.arrayBuffer()), apkBytes);
+}
+
+// Only the negotiated first-party GPT coach receives a strict response schema.
+{
+  const bodies=[];
+  const adapter=loadWorker(async (_url,options)=>{
+    bodies.push(JSON.parse(options.body));
+    return Response.json({choices:[{message:{content:"{}"},finish_reason:"stop"}],
+      usage:{prompt_tokens:3000,prompt_tokens_details:{cached_tokens:2048,cache_write_tokens:900}}});
+  });
+  const coachSchema={name:"shenk_coach",strict:true,schema:{type:"object"}};
+  const official={baseUrl:"https://api.openai.com/v1",id:"openai_compatible",model:"gpt-5.5"};
+  const opts={jsonOutput:true,coachSchema};
+  for (const [provider,settings] of [
+    [official,opts],[official,{jsonOutput:true}],[{...official,model:"gpt-5-mini"},opts],
+    [{...official,baseUrl:"https://provider.example/v1"},opts],
+    [{id:"deepseek",baseUrl:"https://api.deepseek.com",model:"deepseek-flash"},opts]
+  ]) await adapter.callCompatibleAi(provider,[{role:"user",content:"{}"}],4096,settings);
+  assert.equal(bodies.length,5);
+  assert.deepEqual(bodies[0].response_format,{type:"json_schema",json_schema:coachSchema});
+  assert.equal(bodies[0].max_completion_tokens,4096);
+  assert.equal(bodies[0].temperature,undefined);
+  for(const other of bodies.slice(1))assert.deepEqual(other.response_format,{type:"json_object"});
+  for(const model of ["gpt-5.6-sol","gpt-6-sol","gpt-6.1-sol","gpt-6.2-sol","gpt-6-astra","gpt-6.2-astra","gpt-6.3-astra"]){
+    await adapter.callCompatibleAi({...official,model},[],4096,{...opts,reasoningEffort:"low"});
+    const body=bodies.at(-1);
+    assert.equal(body.model,model);
+    assert.equal(body.temperature,undefined);
+    assert.equal(body.reasoning_effort,"low");
+    assert.equal(body.max_completion_tokens,4096);
+    assert.deepEqual(body.response_format,{type:"json_schema",json_schema:coachSchema});
+  }
+  assert.equal(bodies[0].reasoning_effort,undefined);
+  assert(bodies.every(b=>!b.prompt_cache_key));
+  const measured=await adapter.callCompatibleAi({...official,model:"gpt-6.3-astra"},[],4096,{...opts,reasoningEffort:"high"});
+  assert.equal(bodies.at(-1).prompt_cache_key,"shenk-coach-u12");
+  assert.equal(measured.usage.promptCacheHitTokens,2048);
+  assert.equal(measured.usage.promptCacheMissTokens,952);
+  for(const p of [{...official,model:"gpt-6.3-astra-copy"},{...official,model:"gpt-6.3-astra",baseUrl:"https://provider.example/v1"}]){
+    await adapter.callCompatibleAi(p,[],4096,opts);
+    assert.deepEqual(bodies.at(-1).response_format,{type:"json_object"});
+  }
 }
 
 console.log("worker security tests passed");

@@ -132,6 +132,7 @@ data class TodayGuidance(
     val routineId: String? = null,
     val dailyPlanItemId: String? = null,
     val planTemplateId: String? = null,
+    val movementIds: List<String> = emptyList(),
 )
 
 enum class TodayPrimaryAction {

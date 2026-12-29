@@ -271,3 +271,23 @@ test("a calendar-hidden formal log does not suppress the visible formal plan", a
   assert.match(html, /Visible plan/);
   assert.doesNotMatch(html, /must stay hidden/);
 });
+
+test("the visible timer draft saves once, keeps exact seconds and leaves unreported feedback blank", async () => {
+  const api = await ready(loadWebApp());
+  const session = fixture("timer_sessions");
+  session.data.actualSeconds = session.data.activeSeconds = 375;
+  await seed(api, [session]);
+  assert.match(api.renderPendingTraining(), /补充记录/);
+  api.openTimerSessionTrainingDraft({dataset: {sessionId:session.id}});
+  const draft = api.state.editorDrafts.training;
+  assert.equal(draft.trainingLogId, "");
+  assert.equal(api.state.records.training_logs.length, 0);
+  assert.equal(draft.durationMin, "6");
+  await api.handleTrainingSubmit(submit({...draft, timerSessionIds:JSON.stringify(draft.timerSessionIds)}));
+  assert.equal(api.state.records.training_logs.length, 1);
+  const log = api.state.records.training_logs[0].data;
+  assert.equal(log.timerSessionId, session.id);
+  assert.equal(log.durationSec, 375);
+  assert.equal(log.perceivedEffort, undefined);
+  assert.equal(api.renderPendingTraining(), "");
+});

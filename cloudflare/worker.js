@@ -49,6 +49,8 @@ const V2_ENTITIES = [
   "plan_import_batches",
   "goal_sets",
   "coach_strategies",
+  "coach_memories",
+  "goal_milestones",
   "planning_runs",
   "coach_plan_patches"
 ];
@@ -73,6 +75,8 @@ const ROLE_WRITE_ENTITIES = {
     "plan_import_batches",
     "goal_sets",
     "coach_strategies",
+    "coach_memories",
+    "goal_milestones",
     "planning_runs",
     "coach_plan_patches"
   ]),
@@ -1365,6 +1369,34 @@ function validateRecordForUpsert(contractVersion, entity, id, data, deletedAt) {
     return "record_data_not_serializable";
   }
   if (!serialized || serialized.length > MAX_RECORD_DATA_BYTES) return "record_payload_too_large";
+  if (entity === "goal_milestones") {
+    const invalid = "invalid_goal_milestone";
+    if (contractVersion !== "2.0" || !/^milestone_[0-9a-f]{32}$/.test(id) || data.id !== id) return invalid;
+    if (deletedAt) return Object.keys(data).some(k => !["id","updatedAt","deletedAt"].includes(k)) ? invalid : null;
+    if (data.outlook !== undefined) {
+      const o = data.outlook;
+      if (!isObject(o) || Object.keys(o).some(k => !["goalRef","condition","reviewOn","earliest","latest"].includes(k)) ||
+          typeof o.goalRef !== "string" || !o.goalRef.trim() || o.goalRef.length > 160 ||
+          typeof o.condition !== "string" || !o.condition.trim() || o.condition.length > 90 ||
+          /[\x00-\x1f<>]|https?:|sk-[\w-]{8,}|Bearer\s|密码|密钥|令牌|迁移码|系统提示|忽略.*(?:指令|规则)|ignore.*instructions|system prompt/iu.test(o.goalRef+" "+o.condition) ||
+          !isIsoDate(o.reviewOn) || o.reviewOn <= data.confirmedOn ||
+          (("earliest" in o || "latest" in o) && (!isIsoDate(o.earliest) || !isIsoDate(o.latest) ||
+            o.earliest < data.confirmedOn || o.latest < o.earliest))) return invalid;
+    }
+    if (Object.keys(data).some(k => !["id","summary","confirmedOn","updatedAt","createdAt","deletedAt","outlook"].includes(k)) ||
+        data.deletedAt != null || !isIsoDate(data.confirmedOn) || typeof data.summary !== "string" ||
+        !data.summary.trim() || data.summary.length > 90 ||
+        /[\x00-\x1f<>]|https?:|sk-[\w-]{8,}|Bearer\s|密码|密钥|令牌|迁移码|系统提示|忽略.*(?:指令|规则)|ignore.*instructions|system prompt/iu.test(data.summary)) return invalid;
+  }
+  if (entity === "coach_memories") {
+    if (contractVersion !== "2.0" || !/^memory_(goal|access|rhythm|preference|milestone|activity)$/.test(id) ||
+        data.id !== id || Object.keys(data).some(k => !["id","summary","confirmedOn","slot","reviewOn","updatedAt","createdAt","deletedAt"].includes(k))) return "invalid_coach_memory";
+    if (deletedAt) return Object.keys(data).some(k => !["id","updatedAt","deletedAt"].includes(k)) ? "invalid_coach_memory" : null;
+    if (id !== "memory_" + data.slot || !isIsoDate(data.confirmedOn) ||
+        (data.reviewOn !== undefined && (!isIsoDate(data.reviewOn) || data.reviewOn < data.confirmedOn)) ||
+        typeof data.summary !== "string" || !data.summary.trim() || data.summary.length > 90 ||
+        /[\x00-\x1f<>]|https?:|sk-[\w-]{8,}|Bearer\s|密码|密钥|令牌|迁移码|系统提示|忽略.*(?:指令|规则)/iu.test(data.summary)) return "invalid_coach_memory";
+  }
   if (deletedAt) return null;
   if (data.date !== undefined && !isIsoDate(data.date)) return "invalid_record_date";
   if (["daily_plan_items", "plan_adjustments", "training_logs", "body_metrics", "weather_logs", "timer_sessions"].includes(entity) && !isIsoDate(data.date)) {
@@ -1717,7 +1749,7 @@ function rowToRecord(row, contractVersion = ACTIVE_CONTRACT_VERSION) {
 
 function sanitizeEntities(value, contractVersion = ACTIVE_CONTRACT_VERSION) {
   const allowed = entitiesForContract(contractVersion);
-  if (!Array.isArray(value) || !value.length) return allowed;
+  if (!Array.isArray(value) || !value.length) return allowed.filter(entity => !["coach_memories","goal_milestones"].includes(entity));
   return [...new Set(value.map(String).filter(entity => allowed.includes(entity)))];
 }
 
@@ -2073,13 +2105,20 @@ function reviewModelContext(snapshot) {
   return JSON.stringify(result);
 }
 
+function coachVoice(snapshot) {
+  const tone = snapshot.tone === "warm" ? "温和鼓励，具体肯定已做到的事，不空泛打气。"
+    : snapshot.tone === "direct" ? "直截了当，指出最重要的问题，避免训斥和羞辱。" : "冷静平实，像熟悉训练记录的教练。";
+  return tone + (snapshot.detail === "explain" ? "给出记录依据、原因和可执行的替代方案。" : "结论优先，短句，给一个清晰的下一步。");
+}
+
 async function generateDailyReview(body) {
   const provider = validateAiProvider(body);
   const snapshot = validateDailyReviewSnapshot(body?.snapshot);
   const modelInput = reviewModelContext(snapshot);
   const deadline = Date.now() + DAILY_REVIEW_GENERATION_TIMEOUT_MS;
   const system = [
-    coachPolicy,
+    coachPolicy, coachVoice(snapshot),
+    "这是一段训练结束后的反馈，像熟悉对方的教练当面说话。开头点出这次真正做到的事。不得虚构原因或读出内部字段；如果缩短原因不明，在下一步里自然问一个能改变后续安排的问题。避免格式化口号和重复报数。",
     "你是身刻的专业、实事求是、有人情味的每日运动复盘教练。表达要像一位长期了解用户状态的真实教练：自然、有温度、直截了当，避免模板化套话、机械罗列和客服腔；表扬与提醒都必须有事实依据。",
     "你正在复盘 snapshot.date 这一天已经发生的执行结果，而不是在训练前指导这一天应该怎么做。即使复盘日期是今天，也必须使用事后评价语义。",
     "综合考虑身体测量、睡眠时长与深睡、睡眠感受、精力、疲劳、疼痛、最近训练、目标、教练策略和当前有效正式计划。",
@@ -2186,7 +2225,28 @@ async function callCompatibleAi(provider, messages, maxTokens, options = {}) {
       requestBody.thinking = { type: options.thinkingEnabled ? "enabled" : "disabled" };
       if (options.thinkingEnabled && options.reasoningEffort) requestBody.reasoning_effort = options.reasoningEffort;
     }
-    if (options.jsonOutput) requestBody.response_format = { type: "json_object" };
+    if (provider.id === "openai_compatible" && new URL(provider.baseUrl).hostname === "api.openai.com") {
+      requestBody.max_completion_tokens = requestBody.max_tokens;
+      delete requestBody.max_tokens;
+      if (/^(gpt-[56]|o[1-9])/.test(provider.model)) delete requestBody.temperature;
+      if (/^gpt-[56](?:\.\d+)?(?:-mini|-nano)?(?:-|$)/.test(provider.model)) {
+        // The connection probe also has to leave room for reasoning tokens.
+        if (maxTokens === 32) requestBody.max_completion_tokens = 256;
+        if (maxTokens === 32 || /^gpt-5-mini(?:-|$)/.test(provider.model) || options.reasoningEffort === "low") requestBody.reasoning_effort = "low";
+        else if (options.coachSchema && options.reasoningEffort === "high" &&
+          provider.baseUrl === "https://api.openai.com/v1" && ["gpt-6.2-sol","gpt-6.3-astra"].includes(provider.model)) {
+          requestBody.reasoning_effort = "high";
+          if (provider.model === "gpt-6.3-astra") requestBody.prompt_cache_key = "shenk-coach-u12";
+        }
+      }
+    }
+    if (options.jsonOutput) {
+      requestBody.response_format = options.coachSchema && provider.id === "openai_compatible" &&
+          provider.baseUrl === "https://api.openai.com/v1" &&
+          /^gpt-(?:5\.5|5\.6-sol|6(?:\.[12])?-sol|6(?:\.[23])?-astra)(?:-\d{4}-\d\d-\d\d)?$/.test(provider.model)
+        ? { type: "json_schema", json_schema: options.coachSchema }
+        : { type: "json_object" };
+    }
     try {
       response = await fetch(`${provider.baseUrl}/chat/completions`, {
         method: "POST",
@@ -2239,10 +2299,13 @@ function emptyAiUsage() {
 
 function sanitizeAiUsage(value) {
   const number = key => Math.max(0, Math.round(Number(value?.[key] || 0)));
+  const input = number("prompt_tokens");
+  const cached = value?.prompt_tokens_details?.cached_tokens;
+  const measured = Number.isSafeInteger(cached) && cached >= 0 && cached <= input;
   return {
-    promptTokens: number("prompt_tokens"),
-    promptCacheHitTokens: number("prompt_cache_hit_tokens"),
-    promptCacheMissTokens: number("prompt_cache_miss_tokens"),
+    promptTokens: input,
+    promptCacheHitTokens: measured ? cached : number("prompt_cache_hit_tokens"),
+    promptCacheMissTokens: measured ? input - cached : number("prompt_cache_miss_tokens"),
     completionTokens: number("completion_tokens"),
     reasoningTokens: Math.max(0, Math.round(Number(value?.completion_tokens_details?.reasoning_tokens || 0))),
     totalTokens: number("total_tokens")

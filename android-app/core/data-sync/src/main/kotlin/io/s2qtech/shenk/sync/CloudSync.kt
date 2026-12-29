@@ -185,12 +185,26 @@ class SyncEngine(
     private suspend fun pullAllPages(): Int {
         val cursorKey = backendApiBase?.let(BackendEndpointPolicy::cursorKey) ?: META_LAST_PULL_AT
         val since = database.metadata().get(cursorKey)
+        // Older cursors may predate either opt-in planning collection.
+        val memoryCursor = cursorKey + ":coach-progress-v2"
+        val bootstrap = since != null && database.metadata().get(memoryCursor) == null
+        val extra = if (bootstrap) pullEntities(null, setOf("coach_memories", "goal_milestones")).first else 0
+        val (count, time) = pullEntities(since, EntityOwnership.knownEntities)
+        time?.let {
+            database.metadata().put(SyncMetadataEntity(memoryCursor, it))
+            database.metadata().put(SyncMetadataEntity(cursorKey, it))
+        }
+        return extra + count
+    }
+
+    private suspend fun pullEntities(since: String?, entities: Set<String>): Pair<Int, String?> {
         var cursor: String? = null
         var pulled = 0
         var finalServerTime: String? = null
         do {
             val request = buildJsonObject {
                 put("contractVersion", JsonPrimitive(ContractVersion.PLANNED))
+                put("entities", JsonArray(entities.sorted().map(::JsonPrimitive)))
                 put("since", since?.let(::JsonPrimitive) ?: JsonNull)
                 put("limit", JsonPrimitive(PULL_PAGE_SIZE))
                 cursor?.let { put("cursor", JsonPrimitive(it)) }
@@ -203,8 +217,7 @@ class SyncEngine(
             finalServerTime = response.string("serverTime") ?: finalServerTime
             cursor = response.string("nextCursor")
         } while (cursor != null)
-        finalServerTime?.let { database.metadata().put(SyncMetadataEntity(cursorKey, it)) }
-        return pulled
+        return pulled to finalServerTime
     }
 
     private fun retryAt(attempts: Int): Long {

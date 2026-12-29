@@ -149,7 +149,44 @@ test("ECS is the only advertised API and mobile coach output stays outside the r
   assert.ok(openApi["x-shenk-entity-owners"].planning.includes("goal_sets"));
 });
 
+test("Astra High is a mutually exclusive dialogue profile with bounded archive access", () => {
+  const coach = openApi.components.schemas.Coaching;
+  assert.equal(coach.properties.astraHigh.const, true);
+  assert.deepEqual(coach.dependentRequired.astraHigh, ["archive"]);
+  assert.deepEqual(coach.dependentSchemas.archive.anyOf.map(v => v.required[0]).sort(), ["astraHigh","solHigh"]);
+  for (const old of ["solHigh","autoRoute"]) {
+    assert(coach.not.anyOf.some(v => v.required.includes("astraHigh") && v.required.includes(old)));
+  }
+  assert.equal(fixtures.astraCoach.astraHigh, true);
+  assert.deepEqual(fixtures.astraCoach.archive, {version:1,pending:["body_metrics"]});
+  assert(!("solHigh" in fixtures.astraCoach || "autoRoute" in fixtures.astraCoach));
+});
+
 test("Contract fixtures contain no credential-shaped fields", () => {
   const fixtureText = JSON.stringify(fixtures);
   assert.doesNotMatch(fixtureText, /api[_-]?key|access[_-]?token|bearer\s|password|migration[_-]?code/i);
+});
+
+test("draft explanations are explicitly negotiated and never part of synced records", () => {
+  const { Coaching, CoachDraftLead, CoachResponse } = openApi.components.schemas;
+  const { explainDraft, reply } = fixtures.coachPreview;
+  assert.equal(Coaching.properties.explainDraft.const, true);
+  assert.equal(explainDraft, true);
+  assert(!Coaching.required.includes("explainDraft"));
+  assert.equal(CoachDraftLead["x-legacyMaxLength"],120);
+  assert.equal(Coaching.properties.dialogueVersion.const,2);
+  assert.deepEqual(Coaching.dependentRequired.dialogueVersion,["astraHigh","followUp"]);
+  assert.deepEqual(Coaching.dependentRequired.weeklyReview,["dialogueVersion"]);
+  assert.equal(Coaching.properties.weeklyReview.maxItems,8);
+  assert.equal(CoachDraftLead.maxLength,600);
+  assert(reply.lead.length <= CoachDraftLead["x-legacyMaxLength"]);
+  assert(reply.lead.length <= CoachDraftLead.maxLength);
+  const allowed = CoachResponse.properties.proposal.oneOf.filter(t=>t.properties?.lead);
+  assert.deepEqual(allowed.map(t=>t.properties.kind.const).sort(),["proposal","schedule"]);
+  for(const t of allowed) {
+    assert.equal(t.properties.lead.$ref, "#/components/schemas/CoachDraftLead");
+    assert(!t.required.includes("lead"));
+  }
+  assert.doesNotMatch(JSON.stringify(schema.$defs), /"(lead|explainDraft)":/);
+  assert.doesNotMatch(JSON.stringify(fixtures.records), /"(lead|explainDraft)":/);
 });

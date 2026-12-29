@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -192,6 +193,96 @@ class DailyReviewRepositoryInstrumentedTest {
             assertNotEquals(first.inputDigest, second.inputDigest)
             assertEquals("SUPERSEDED", database.aiReviewJobs().find(TEST_DATE.toString(), first.inputDigest)?.state)
             assertEquals("PENDING", database.aiReviewJobs().find(TEST_DATE.toString(), second.inputDigest)?.state)
+        }
+    }
+
+    @Test
+    fun pendingCoachSourcesIncludeUnsentDeletesWithoutRestoringDeletedFacts() {
+        runBlocking {
+            val record = morningCheckin("pending-delete", fatigue = 3).withDeletedAt("2100-01-01T01:00:00Z")
+            records.persistAndEnqueue(record, SharedEntityOwner.RECORD)
+            val (rows, pending) = records.coachRecords()
+            assertEquals(setOf("status_checkins"), pending)
+            val request = io.s2qtech.shenk.model.CoachRequest("最近睡得怎么样？", dialog = true, pending = pending)
+            for (profile in listOf(request.copy(astraHigh = true), request.copy(solHigh = true))) {
+                val input = io.s2qtech.shenk.model.buildCoachContext(rows, profile, TEST_DATE)
+                val archive = input.snapshot.getValue("coaching").jsonObject.getValue("archive").jsonObject
+                assertEquals(JsonPrimitive("status_checkins"), archive.getValue("pending").jsonArray.single())
+                assertTrue(input.snapshot.getValue("context").jsonObject.getValue("checkins").jsonArray.isEmpty())
+                assertFalse(input.snapshot.toString().contains("pending-delete"))
+            }
+        }
+    }
+
+    @Test
+    fun automaticRoutingPersistsLocallyAndReusesOnlyTheOfficialKey() {
+        runBlocking {
+            preferences.setApiBase("https://example.invalid/api")
+            secrets.put(SecretName.SHENK_TOKEN, "synthetic-cloud")
+            val original = AiProviderSettings("openai_compatible", OPENAI_URL, "gpt-5.5")
+            val smart = original.copy(model = SOL_MODEL, autoRoute = true)
+            val high = original.copy(model = SOL_MODEL, solHigh = true)
+            var fixed = false
+            val astra = original.copy(model = ASTRA_MODEL, astraHigh = true)
+            val api = object : EcsCoachApi {
+                override suspend fun connectionTest(request: JsonObject): JsonObject {
+                    val provider = request.getValue("provider").jsonObject
+                    check(provider.getValue("apiKey") == JsonPrimitive("synthetic-official") && "autoRoute" !in provider && "solHigh" !in provider && "astraHigh" !in provider)
+                    return buildJsonObject {
+                        put("ok", JsonPrimitive(true))
+                        put("provider", provider.getValue("id"))
+                        put("model", provider.getValue("model"))
+                    }
+                }
+                override suspend fun dailyReview(request: JsonObject): JsonObject = error("wrong route")
+                override suspend fun dailyReviewJob(jobId: String): JsonObject = error("wrong route")
+                override suspend fun pollCoach(jobId: String): JsonObject = error("unexpected polling")
+                override suspend fun submitCoach(request: JsonObject): JsonObject {
+                    val data = request.getValue("snapshot").jsonObject
+                    val flags = data.getValue("coaching").jsonObject
+                    check(flags.getValue("astraHigh") == JsonPrimitive(true))
+                    check("autoRoute" !in flags && "solHigh" !in flags)
+                    check(flags.getValue("archive").jsonObject.getValue("pending").jsonArray.isEmpty())
+                    val provider = request.getValue("provider").jsonObject
+                    check(provider.getValue("model") == JsonPrimitive(ASTRA_MODEL))
+                    check("solHigh" !in provider && "astraHigh" !in provider)
+                    check("autoRoute" !in request.getValue("provider").jsonObject && "synthetic-official" !in data.toString())
+                    return buildJsonObject {
+                        put("jobId", request.getValue("jobId"))
+                        put("state", JsonPrimitive("SUCCEEDED"))
+                        put("usage", buildJsonObject {
+                            put("coachModel", JsonPrimitive(ASTRA_MODEL))
+                            if (fixed) put("coachLookup", Json.parseToJsonElement(
+                                """{"history":2,"blocked":1,"searches":1,"unavailable":0,"pmids":["12345678","invalid"]}"""))
+                        })
+                        put("proposal", Json.parseToJsonElement("""{"kind":"advice","text":"先商量每周有几天空档。"}"""))
+                    }
+                }
+            }
+            reviews = DailyReviewRepository(database, records, preferences, secrets, apiFactory = { _, _, _ -> api })
+            assertTrue(reviews.testAndConfigureProvider(original, "synthetic-official"))
+            assertTrue(reviews.testAndConfigureProvider(smart, null))
+            assertFalse(smart.copy(baseUrl = "https://other.invalid/v1").configured)
+            assertTrue(runCatching { reviews.testAndConfigureProvider(original.copy(baseUrl = "https://other.invalid/v1"), null) }.isFailure)
+            assertEquals(smart, reviews.providerSettings())
+            val reply = reviews.propose(io.s2qtech.shenk.model.CoachRequest("过两个月搬家，新房没电梯", dialog = true))
+            assertEquals("Astra High", (reply as io.s2qtech.shenk.model.CoachResult.Advice).coachModel)
+            assertFalse(high.copy(autoRoute = true).configured)
+            assertFalse(high.copy(baseUrl = "https://other.invalid/v1").configured)
+            assertTrue(reviews.testAndConfigureProvider(high, null))
+            assertEquals(high, reviews.providerSettings())
+            fixed = true
+            val queried = reviews.propose(io.s2qtech.shenk.model.CoachRequest("下周出差，住的地方没健身房", dialog = true))
+            assertEquals("已查历史 1 项 · 有 1 项历史暂不可用 · PMID 12345678",
+                (queried as io.s2qtech.shenk.model.CoachResult.Advice).lookupLabel)
+            assertFalse(astra.copy(solHigh = true).configured)
+            assertFalse(astra.copy(autoRoute = true).configured)
+            assertFalse(astra.copy(model = SOL_MODEL).configured)
+            assertFalse(astra.copy(baseUrl = "https://other.invalid/v1").configured)
+            assertEquals(original, original.forCoach())
+            assertTrue(reviews.testAndConfigureProvider(astra, null))
+            assertEquals(astra, reviews.providerSettings())
+            assertEquals(0, database.outbox().count())
         }
     }
 

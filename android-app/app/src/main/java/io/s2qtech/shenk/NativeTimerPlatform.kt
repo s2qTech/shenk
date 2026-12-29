@@ -22,7 +22,20 @@ import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import io.s2qtech.shenk.timer.TimerEngineState
 import java.util.Locale
-import java.util.UUID
+import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import io.s2qtech.shenk.timer.GuidanceMode
+import io.s2qtech.shenk.timer.RuntimePart
+import io.s2qtech.shenk.timer.SpokenCue
+import io.s2qtech.shenk.timer.TimerSnapshot
+import io.s2qtech.shenk.timer.timerGuidance
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 internal fun requestedOrientationForTimerState(state: TimerEngineState): Int = when (state) {
     TimerEngineState.RUNNING,
@@ -94,92 +107,185 @@ class NativeTimerForegroundService : Service() {
     }
 }
 
-class TimerCuePlayer(
-    context: Context,
-    private val onStatus: (String?) -> Unit = {},
-) : TextToSpeech.OnInitListener {
-    private val audioManager = context.getSystemService(AudioManager::class.java)
-    private val audioAttributes = AudioAttributes.Builder()
+/**
+ * One application-scoped listener follows the real session even while the training page
+ * is off screen. Nothing is queued across a pause, navigation to a new step or a call.
+ */
+internal class TimerVoice(private val context: Context) {
+    private val preferences = context.getSharedPreferences("timer_guidance", Context.MODE_PRIVATE)
+    private val selected = MutableStateFlow(GuidanceMode.entries.find { it.name == preferences.getString("mode", null) } ?: GuidanceMode.COACH)
+    private val warning = MutableStateFlow<String?>(null)
+    val mode = selected.asStateFlow()
+    val notice = warning.asStateFlow()
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
-    private val audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(audioAttributes)
-        .setWillPauseWhenDucked(false)
+    private val main = Handler(Looper.getMainLooper())
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .setAudioAttributes(attributes)
+        .setOnAudioFocusChangeListener({ change -> if (change < 0) cancel() }, main)
         .build()
-    private val pendingSpeech = ArrayDeque<String>()
-    private val tts = TextToSpeech(context.applicationContext, this)
-    @Volatile
-    private var ready = false
-
-    override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) {
-            onStatus("语音服务初始化失败，请检查系统文字转语音设置。")
-            return
-        }
-        val locale = listOf(Locale.SIMPLIFIED_CHINESE, Locale.CHINESE).firstOrNull {
-            tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE
-        }
-        if (locale == null) {
-            onStatus("当前语音服务缺少中文语音，请在系统中安装中文语音包。")
-            return
-        }
-        tts.language = locale
-        tts.setAudioAttributes(audioAttributes)
-        val preferred = tts.voices
-            ?.filter { it.locale.language == Locale.CHINESE.language }
-            ?.sortedByDescending { voice ->
-                val name = voice.name.lowercase()
-                name.contains("female") || name.contains("woman") || name.contains("女")
-            }
-            ?.firstOrNull()
-        preferred?.let { tts.voice = it }
-        tts.setPitch(1.03f)
-        tts.setSpeechRate(0.96f)
-        ready = true
-        onStatus(null)
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
-            override fun onDone(utteranceId: String?) { audioManager.abandonAudioFocusRequest(audioFocusRequest) }
-            override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest)
-            }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { audioManager.abandonAudioFocusRequest(audioFocusRequest) }
-        })
-        val queued = synchronized(pendingSpeech) {
-            pendingSpeech.removeLastOrNull().also { pendingSpeech.clear() }
-        }
-        queued?.let(::speakNow)
+    private var held = false
+    private var media: MediaPlayer? = null
+    private var generation = 0
+    private var speech: TextToSpeech? = null
+    private var speechReady = false
+    private var pending: (() -> Unit)? = null
+    private val lines by lazy {
+        context.assets.open("timer-voice/lines.json").bufferedReader().use { org.json.JSONObject(it.readText()) }
     }
 
-    fun speak(text: String) {
-        if (text.isBlank()) return
-        if (!ready) {
-            if (text.any { !it.isDigit() }) {
-                synchronized(pendingSpeech) {
-                    pendingSpeech.clear()
-                    pendingSpeech.addLast(text)
+    fun observe(snapshots: StateFlow<TimerSnapshot>, scope: CoroutineScope) {
+        scope.launch(Dispatchers.Main.immediate) {
+            var previous = TimerSnapshot()
+            snapshots.collect { now ->
+                val before = previous
+                previous = now
+                if (now.state != before.state || now.currentStepIndex != before.currentStepIndex ||
+                    now.request?.sessionId != before.request?.sessionId) {
+                    cancel()
+                    if (now.state == TimerEngineState.IDLE) {
+                        speech?.shutdown()
+                        speech = null
+                        speechReady = false
+                        warning.value = null
+                    }
+                }
+                timerGuidance(before, now, selected.value)?.let { play(it) }
+            }
+        }
+    }
+
+    fun change(value: GuidanceMode) {
+        cancel()
+        selected.value = value
+        preferences.edit().putString("mode", value.name).apply()
+        warning.value = null
+    }
+
+    fun preview(snapshot: TimerSnapshot) {
+        if (snapshot.state != TimerEngineState.PREVIEW) return
+        val first = snapshot.steps.firstOrNull { it.part == RuntimePart.ACTION || it.part == RuntimePart.SIDE }
+        val id = first?.movementId
+        play(when {
+            id == null || selected.value == GuidanceMode.OFF -> SpokenCue("sample")
+            selected.value == GuidanceMode.SHORT -> SpokenCue("name_" + id)
+            else -> SpokenCue("guide_" + id)
+        })
+    }
+
+    fun cancel() {
+        generation++
+        pending = null
+        media?.release()
+        media = null
+        speech?.stop()
+        if (held) audio.abandonAudioFocusRequest(focus)
+        held = false
+    }
+
+    private fun acquire(): Boolean {
+        held = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (!held) warning.value = "暂时无法播放语音，可以跟着屏幕练习。"
+        return held
+    }
+
+    private fun play(cue: SpokenCue) {
+        cancel()
+        warning.value = null
+        val token = generation
+        val started = android.os.SystemClock.elapsedRealtime()
+        fun fallback() {
+            if (generation != token) return
+            media?.release()
+            media = null
+            val text = runCatching { lines.optString(cue.key) }.getOrNull().orEmpty().ifBlank { cue.fallback }
+            if (text.isNotBlank()) localSpeech(text, token, started)
+        }
+        if (cue.key.isEmpty()) return fallback()
+        // Only package-defined identifiers can name an asset.
+        if (!Regex("[a-z0-9_]+").matches(cue.key)) return fallback()
+        runCatching {
+            val player = MediaPlayer()
+            media = player
+            player.setAudioAttributes(attributes)
+            context.assets.openFd("timer-voice/" + cue.key + ".mp3").use { descriptor ->
+                player.setDataSource(descriptor.fileDescriptor, descriptor.startOffset, descriptor.length)
+            }
+            player.setOnPreparedListener {
+                if (token == generation) {
+                    if (android.os.SystemClock.elapsedRealtime() - started > 1400 || !acquire()) cancel()
+                    else runCatching { it.start() }.onFailure { fallback() }
                 }
             }
-            return
-        }
-        speakNow(text)
+            player.setOnCompletionListener { finished ->
+                if (generation == token && media === finished) {
+                    cancel()
+                    cue.then?.let { play(SpokenCue(it)) }
+                }
+            }
+            player.setOnErrorListener { _, _, _ -> fallback(); true }
+            player.prepareAsync()
+        }.onFailure { fallback() }
     }
 
-    private fun speakNow(text: String) {
-        audioManager.requestAudioFocus(audioFocusRequest)
-        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString()) == TextToSpeech.ERROR) {
-            audioManager.abandonAudioFocusRequest(audioFocusRequest)
-            onStatus("语音提示播放失败，请检查媒体音量和文字转语音设置。")
+    private fun localSpeech(text: String, token: Int, started: Long) {
+        fun failed() {
+            if (token == generation) {
+                warning.value = "本机中文语音不可用，请看屏幕提示。"
+                cancel()
+            }
         }
-    }
-
-    fun close() {
-        synchronized(pendingSpeech) { pendingSpeech.clear() }
-        audioManager.abandonAudioFocusRequest(audioFocusRequest)
-        tts.stop()
-        tts.shutdown()
+        val speak = {
+            if (generation == token) {
+                if (android.os.SystemClock.elapsedRealtime() - started > 1800 || !acquire()) cancel()
+                else if (speech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, token.toString()) != TextToSpeech.SUCCESS) failed()
+            }
+        }
+        if (speechReady) return speak()
+        pending = speak
+        if (speech != null) return
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            main.post {
+                val tts = engine ?: return@post
+                if (speech !== tts) return@post
+                val voice = if (status == TextToSpeech.SUCCESS) tts.voices?.filter {
+                    it.locale.language == Locale.CHINESE.language && !it.isNetworkConnectionRequired &&
+                        "notInstalled" !in it.features
+                }?.maxByOrNull { it.quality + if (it.locale.country == "CN") 1000 else 0 } else null
+                if (voice == null || tts.setVoice(voice) != TextToSpeech.SUCCESS) {
+                    tts.shutdown()
+                    speech = null
+                    if (pending != null) {
+                        warning.value = "这个动作没有离线录音，请为设备安装中文语音包。"
+                        cancel()
+                    }
+                    return@post
+                }
+                tts.setAudioAttributes(attributes)
+                tts.setSpeechRate(0.96f)
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) = end(utteranceId, false)
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) = end(utteranceId, true)
+                    private fun end(id: String?, error: Boolean) {
+                        main.post {
+                            if (generation.toString() == id) {
+                                cancel()
+                                if (error) warning.value = "本机语音播放失败，请看屏幕提示。"
+                            }
+                        }
+                    }
+                })
+                speechReady = true
+                pending.also { pending = null }?.invoke()
+            }
+        }
+        speech = engine
     }
 }
 

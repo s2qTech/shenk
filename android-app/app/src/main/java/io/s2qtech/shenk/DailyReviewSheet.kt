@@ -160,7 +160,7 @@ fun DailyReviewSheet(
 
         state.review?.let { review ->
             GuidanceSurface {
-                CoachIdentity(title = review.conclusion, subtitle = "身刻教练", modifier = Modifier.padding(16.dp))
+                CoachIdentity(title = review.conclusion, model = review.model, subtitle = "身刻教练", modifier = Modifier.padding(16.dp))
             }
 
             if (review.assessment.isNotBlank()) {
@@ -229,7 +229,7 @@ fun DailyReviewSheet(
                 SecondaryActionRow(
                     icon = Icons.Rounded.AutoAwesome,
                     title = "调整个人目标或训练动作",
-                    subtitle = "打开身刻教练，预览后再确认",
+                    subtitle = "聊聊这次训练，或调整接下来的安排",
                     onClick = onCoach,
                     testTag = "review-open-coach",
                     highlighted = true,

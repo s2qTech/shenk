@@ -40,8 +40,8 @@ class AccessibilityContractInstrumentedTest {
         clickNodeWithText(instrumentation, "设置")
         waitForText(instrumentation, "数据备份")
         clickNodeWithText(instrumentation, "数据备份")
-        waitForText(instrumentation, "导出 JSON 备份")
-        waitForText(instrumentation, "从 JSON 安全恢复")
+        waitForText(instrumentation, "保存备份")
+        waitForText(instrumentation, "从备份恢复")
     }
 
     private fun waitForAppRoot(instrumentation: android.app.Instrumentation): AccessibilityNodeInfo {

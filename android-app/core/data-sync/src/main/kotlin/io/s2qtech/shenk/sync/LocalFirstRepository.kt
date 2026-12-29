@@ -182,6 +182,13 @@ class LocalFirstRepository(
 
     suspend fun allRecords(): List<SharedRecord> = database.records().getAll().map(::decode)
 
+    internal suspend fun coachRecords(): Pair<List<SharedRecord>, Set<String>> {
+        // Include queued deletes. Decoding first would discard the local sync state.
+        val rows = database.records().getAll()
+        val pending = rows.filter { it.syncState != SyncFoundationState.SYNCED.name }.map { it.entity }.toSortedSet()
+        return rows.map(::decode) to pending
+    }
+
     suspend fun markRetry(operation: OutboxEntity, nextAttemptAt: Long, error: String) {
         database.outbox().markRetry(
             operation.recordKey,

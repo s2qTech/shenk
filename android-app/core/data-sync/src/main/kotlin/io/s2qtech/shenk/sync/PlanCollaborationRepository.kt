@@ -1,8 +1,23 @@
 package io.s2qtech.shenk.sync
 
 import androidx.room.withTransaction
+import io.s2qtech.shenk.model.CoachMemory
+import io.s2qtech.shenk.model.GoalMilestone
+import io.s2qtech.shenk.model.OutlookPreview
+import io.s2qtech.shenk.model.outlookBaseline
+import io.s2qtech.shenk.model.isCoachSession
+import io.s2qtech.shenk.model.goalMilestones
+import io.s2qtech.shenk.model.previewLifeGoal
+import io.s2qtech.shenk.model.CoachNote
+import io.s2qtech.shenk.model.coachMemories
+import io.s2qtech.shenk.model.coachWeeks
+import io.s2qtech.shenk.model.coachCycleLines
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import io.s2qtech.shenk.model.CoachResult
 import io.s2qtech.shenk.model.buildCoachContext
+import io.s2qtech.shenk.model.coachCalendar
 import io.s2qtech.shenk.model.decodeRoutineTemplate
 import io.s2qtech.shenk.model.activePolicy
 import io.s2qtech.shenk.model.goalDescription
@@ -81,6 +96,98 @@ class PlanCollaborationRepository(
         all.mapNotNull { decodeRoutineTemplate(it).routine }.filter { it.executable }.sortedBy { it.title }
     }
 
+    fun observeCoachMemories() = records.observeActive("coach_memories").map(::coachMemories)
+
+    fun observeProgress() = records.observeActive("goal_milestones").map(::goalMilestones)
+
+    suspend fun lifeGoal(summary: String) = previewLifeGoal(records.allRecords(), summary, LocalDate.now(), now())
+
+    fun observeGoalRef() = records.observeActive("goal_sets").map { activePolicy(it,"goal_sets",LocalDate.now())?.id }
+
+    fun observeCycleLines() = combine(
+        records.observeActive("goal_sets"), records.observeActive("daily_plan_items"),
+        records.observeActive("plan_adjustments"), records.observeActive("training_logs"),
+    ) { goals, plans, changes, logs ->
+        coachCycleLines(goals + plans + changes + logs, LocalDate.now())
+    }.flowOn(Dispatchers.Default)
+
+    fun observeLatestSession() = records.observeActive("training_logs").map { rows ->
+        val today = LocalDate.now()
+        rows.filter { it.data.isCoachSession() && it.data.text("date")?.let { day ->
+            day in today.minusDays(13).toString()..today.toString()
+        } == true }.maxWithOrNull(compareBy({ it.data.text("date") }, { it.updatedAt }, { it.id }))?.data
+    }
+
+    suspend fun addProgress(summary: String, today: LocalDate = LocalDate.now(), preview: OutlookPreview? = null) {
+        val id = "milestone_" + UUID.randomUUID().toString().replace("-", "")
+        val timestamp = now().toString()
+        val node = GoalMilestone(id, summary.trim(), today, timestamp, preview?.outlook)
+        records.database.withTransaction {
+            if (preview != null) {
+                val all = records.coachRecords().first
+                val goal = activePolicy(all, "goal_sets", today)
+                val watched = setOf("goal_sets","goal_milestones","training_logs","body_metrics","status_checkins")
+                if (records.database.conflicts().count() != 0) {
+                    check(records.database.records().getAll().none {
+                        it.entity in watched && it.syncState == SyncFoundationState.CONFLICT.name
+                    }) { "coach_conflict" }
+                }
+                check(preview.summary.trim() == node.summary && preview.outlook.reviewOn > today &&
+                    goal?.id == preview.outlook.goalRef && outlookBaseline(all, today) == preview.baseline) { "coach_stale" }
+            }
+            val data = buildJsonObject {
+                put("id", JsonPrimitive(id))
+                put("createdAt", JsonPrimitive(timestamp))
+                put("updatedAt", JsonPrimitive(timestamp))
+                node.forCoach().forEach(::put)
+                node.outlook?.let { put("outlook", JsonObject(it.forCoach() + ("goalRef" to JsonPrimitive(it.goalRef)))) }
+            }
+            records.persistAndEnqueue(SharedRecord.create("goal_milestones", id, data, contractVersion = "2.0"), SharedEntityOwner.PLANNING)
+        }
+    }
+
+    suspend fun removeProgress(expected: GoalMilestone) {
+        records.database.withTransaction {
+            val old = records.allRecords().singleOrNull { it.entity == "goal_milestones" && it.id == expected.id }
+            check(old != null && goalMilestones(listOf(old)).singleOrNull() == expected) { "coach_stale" }
+            check(records.database.conflicts().get(old.key.storageKey) == null) { "coach_conflict" }
+            val timestamp = now().toString()
+            val minimal = buildJsonObject {
+                put("id", JsonPrimitive(expected.id))
+                put("updatedAt", JsonPrimitive(timestamp))
+            }
+            records.persistAndEnqueue(old.withData(minimal).withDeletedAt(timestamp), SharedEntityOwner.PLANNING)
+        }
+    }
+
+    fun observeShortSessions() = records.observeActive("training_logs").map { all ->
+        val today = LocalDate.now()
+        coachWeeks(all, today).lastOrNull()?.jsonObject?.takeIf { it.text("end") == today.toString() }
+            ?.get("short")?.jsonPrimitive?.intOrNull ?: 0
+    }
+
+    suspend fun updateMemory(note: CoachNote?, expected: CoachMemory?, today: LocalDate = LocalDate.now()) {
+        val slot = note?.slot ?: requireNotNull(expected).note.slot
+        val id = "memory_" + slot
+        records.database.withTransaction {
+            val old = records.allRecords().firstOrNull { it.entity == "coach_memories" && it.id == id }
+            check(records.database.conflicts().get("coach_memories:" + id) == null) { "coach_conflict" }
+            check(coachMemories(listOfNotNull(old)).singleOrNull() == expected) { "coach_stale" }
+            val timestamp = now().toString()
+            val data = buildJsonObject {
+                put("id", JsonPrimitive(id))
+                put("updatedAt", JsonPrimitive(timestamp))
+                note?.confirmed(today)?.forEach(::put)
+            }
+            val changed = when {
+                note == null -> requireNotNull(old).withData(data).withDeletedAt(timestamp)
+                old != null -> old.withData(data).restoreDeletedAt(null)
+                else -> SharedRecord.create("coach_memories", id, data, contractVersion = "2.0")
+            }
+            records.persistAndEnqueue(changed, SharedEntityOwner.PLANNING)
+        }
+    }
+
     fun observeCoachGoals() = records.observeActive("goal_sets").map { all ->
         (activePolicy(all, "goal_sets", LocalDate.now())?.data?.get("goals") as? JsonArray)
             .orEmpty().mapNotNull { (it as? JsonObject)?.let(::goalDescription) }
@@ -88,16 +195,28 @@ class PlanCollaborationRepository(
 
     suspend fun confirmCoachDraft(draft: CoachResult.Draft, today: LocalDate = LocalDate.now()): AppliedPlanPatch =
         records.database.withTransaction {
-            val all = records.allRecords()
-            val fresh = runCatching { buildCoachContext(all, draft.context.request, today) }.getOrNull()
+            val (all, pending) = records.coachRecords()
+            val fresh = runCatching {
+                buildCoachContext(all, draft.context.request.copy(pending = pending), today)
+            }.getOrNull()
             check(fresh?.baseline == draft.context.baseline) { "coach_stale" }
             val key = draft.context.source?.key?.storageKey
             check(key == null || records.database.conflicts().get(key) == null) { "coach_conflict" }
             val text = draft.patch.toString()
             val preview = CoachPlanPatchEngine.preview(text, all)
             val entity = if (draft.context.goals) "goal_sets" else "routine_templates"
-            check(preview.valid && preview.added == 1 && preview.changes.singleOrNull()?.entity == entity &&
-                all.none { it.entity == entity && it.id == preview.changes.single().id }) { "coach_stale" }
+            val calendar = "dailyPlanItems" in draft.patch || "planAdjustments" in draft.patch
+            if (calendar) {
+                check(draft.context.request.dialog && preview.valid && preview.added in 1..14 &&
+                    preview.changes.size == preview.added && preview.changes.all { it.entity in setOf("daily_plan_items", "plan_adjustments") } &&
+                    preview.changes.none { change -> all.any { it.entity == change.entity && it.id == change.id } }) { "coach_stale" }
+                for (existing in draft.context.calendar.values) {
+                    check(records.database.conflicts().get(existing.key.storageKey) == null) { "coach_conflict" }
+                }
+            } else {
+                check(preview.valid && preview.added == 1 && preview.changes.singleOrNull()?.entity == entity &&
+                    all.none { it.entity == entity && it.id == preview.changes.single().id }) { "coach_stale" }
+            }
             applyInternal(text, sourceDraft = null)
         }
 
@@ -227,6 +346,10 @@ class PlanCollaborationRepository(
         after.forEach { (key, snapshot) ->
             val current = currentByKey[key] ?: error("计划记录已经变化，不能安全撤销。")
             check(records.database.conflicts().get(key) == null) { "请先处理同步冲突。" }
+            if (latest.data.text("generatedBy") == "shenk_coach_v1" && current.entity in setOf("daily_plan_items", "plan_adjustments")) {
+                val day = LocalDate.parse(current.data.text("date"))
+                check(day >= LocalDate.now() && coachCalendar(all, day)[day.toString()]?.id == current.id) { "日历已有新记录，无法撤销。" }
+            }
             val expected = snapshot.jsonObject
             if (current.data != expected["data"]?.jsonObject || current.deletedAt != expected.nullableText("deletedAt")) {
                 error("计划记录已经在草案应用后被修改，不能覆盖后续变更。")
@@ -295,8 +418,10 @@ class PlanCollaborationRepository(
         val metrics = all.entityInRange("body_metrics", trendFrom, today)
         val plans = all.filter { it.entity == "plan_templates" && it.data.text("lifecycle") != "archived" && it.data.text("status") != "archived" }
         val routines = all.filter { it.entity == "routine_templates" && it.data.text("lifecycle") == "published" }
-        val skipped = logs.count { it.data.text("status") in setOf("skipped", "rested") }
-        val shortened = logs.count { it.data.text("status") in setOf("short_version", "stretch_only", "modified_by_user") }
+        val skipped = logs.count { it.data.text("status") == "skipped" }
+        val rested = logs.count { it.data.text("status") == "rested" }
+        val trained = logs.count { it.data.isCoachSession() }
+        val shortened = logs.count { it.data.isCoachSession() && it.data.text("status") in setOf("short_version", "stretch_only", "modified_by_user") }
         val painLines = checkins.mapNotNull { record ->
             val pain = record.data["pain"] as? JsonArray ?: return@mapNotNull null
             val active = pain.mapNotNull { it as? JsonObject }.filter { (it["severity"] as? JsonPrimitive)?.intOrNull?.let { value -> value > 0 } == true }
@@ -317,18 +442,18 @@ class PlanCollaborationRepository(
             appendLine("- 生成时间：$generatedAt")
             appendLine()
             appendLine("## 训练事实")
-            appendLine("- 正式训练 ${logs.size} 条；跳过/休息 $skipped 条；短版/调整 $shortened 条。")
+            appendLine("- 正式记录 ${logs.size} 条，实际训练 $trained 次，其中短版或调整 $shortened 次。明确跳过 $skipped 次，休息 $rested 次。")
             appendLine("- 计时器执行 ${sessions.size} 条。")
             logs.sortedBy { it.data.text("date") }.forEach { record ->
                 val data = record.data
                 val duration = data["durationSec"]?.jsonPrimitive?.intOrNull?.let { "${it / 60} 分钟" } ?: "时长未记"
-                appendLine("- ${data.text("date")}｜${data.text("title") ?: data.text("type") ?: "训练"}｜${data.text("status") ?: "completed"}｜$duration${data.text("notes")?.let { "｜$it" }.orEmpty()}")
+                appendLine("- ${data.text("date")}｜${data.text("title") ?: data.text("type") ?: "训练"}｜${data.text("status") ?: "状态未记"}｜$duration${data.text("notes")?.let { "｜$it" }.orEmpty()}")
             }
             appendLine()
             appendLine("## 身体趋势")
             metricLines.forEach { appendLine("- $it") }
             appendLine("- 状态记录 ${checkins.size} 条。")
-            appendLine("- 未解决疼痛/不适：${painLines.ifEmpty { listOf("无已记录异常") }.joinToString("；")}。")
+            appendLine("- 本期记录过的不适（当前状态需另核对） ${painLines.ifEmpty { listOf("没有相关记录") }.joinToString("、")}。")
             appendLine()
             appendLine("## 计划上下文")
             appendLine("- 当前计划：${plans.joinToString { "${it.data.text("title") ?: it.id} ${it.data.text("version").orEmpty()}" }.ifBlank { "未记录" }}")

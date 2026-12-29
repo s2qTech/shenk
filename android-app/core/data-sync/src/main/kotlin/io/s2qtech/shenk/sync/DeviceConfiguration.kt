@@ -29,9 +29,25 @@ data class AiProviderSettings(
     val provider: String = DEFAULT_AI_PROVIDER,
     val baseUrl: String = DEFAULT_AI_BASE_URL,
     val model: String = DEFAULT_AI_MODEL,
+    val autoRoute: Boolean = false,
+    val solHigh: Boolean = false,
+    val astraHigh: Boolean = false,
 ) {
+    fun canReuseKey(previous: AiProviderSettings): Boolean = this == previous ||
+        (provider == "openai_compatible" && previous.provider == provider &&
+            baseUrl == OPENAI_URL && previous.baseUrl == baseUrl)
+
+    // Upgrade only the built-in official coach. Never change a custom endpoint or its credentials.
+    fun forCoach(): AiProviderSettings = if ((solHigh || autoRoute) && configured)
+        copy(model = ASTRA_MODEL, autoRoute = false, solHigh = false, astraHigh = true)
+    else this
+
     val configured: Boolean get() = if (provider == DEFAULT_AI_PROVIDER) {
-        baseUrl == DEFAULT_AI_BASE_URL && model == DEFAULT_AI_MODEL
+        !autoRoute && !solHigh && !astraHigh && baseUrl == DEFAULT_AI_BASE_URL && model == DEFAULT_AI_MODEL
+    } else if (astraHigh) {
+        !autoRoute && !solHigh && provider == "openai_compatible" && baseUrl == OPENAI_URL && model == ASTRA_MODEL
+    } else if (autoRoute || solHigh) {
+        autoRoute != solHigh && provider == "openai_compatible" && baseUrl == OPENAI_URL && model == SOL_MODEL
     } else provider == "openai_compatible" && model.matches(Regex("[a-zA-Z0-9._:/-]{1,160}")) &&
         runCatching {
             val uri = java.net.URI(baseUrl)
@@ -43,6 +59,9 @@ data class AiProviderSettings(
 const val DEFAULT_AI_PROVIDER = "deepseek"
 const val DEFAULT_AI_BASE_URL = "https://api.deepseek.com"
 const val DEFAULT_AI_MODEL = "deepseek-flash"
+const val OPENAI_URL = "https://api.openai.com/v1"
+const val SOL_MODEL = "gpt-6.2-sol"
+const val ASTRA_MODEL = "gpt-6.3-astra"
 
 class DevicePreferencesStore internal constructor(
     private val preferencesStore: DataStore<Preferences>,
@@ -53,6 +72,18 @@ class DevicePreferencesStore internal constructor(
         val apiBase = stringPreferencesKey("sync_api_base")
         val timerUrl = stringPreferencesKey("timer_url")
         val deviceId = stringPreferencesKey("device_id")
+        val tone = stringPreferencesKey("coach_tone")
+        val detail = stringPreferencesKey("coach_detail")
+    }
+
+    suspend fun coachStyle(): Pair<String, String> {
+        val prefs = preferencesStore.data.first()
+        return (prefs[Keys.tone] ?: "steady") to (prefs[Keys.detail] ?: "short")
+    }
+
+    suspend fun setCoachStyle(tone: String, detail: String) {
+        require(tone in setOf("steady", "warm", "direct") && detail in setOf("short", "explain"))
+        preferencesStore.edit { it[Keys.tone] = tone; it[Keys.detail] = detail }
     }
 
     suspend fun syncSettings(): SyncEndpointSettings {

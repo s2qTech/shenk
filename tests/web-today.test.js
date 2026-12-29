@@ -33,6 +33,28 @@ test("Today is the default with honest empty metrics and no fabricated completio
   for (const tab of ["today", "calendar", "timer", "plan", "data", "settings"]) assert.match(html, new RegExp(`data-tab="${tab}"`));
 });
 
+test("one shared coach spans the daily tasks while settings hold the only model form", () => {
+  const api = fixture();
+  for (const tab of ["today", "calendar", "timer", "data", "records", "plan"]) {
+    api.state.activeTab = tab;
+    const html = api.html();
+    assert.equal((html.match(/data-conversation/g) || []).length, 1, tab);
+    assert.equal((html.match(/class="coach-workspace coach-panel"/g) || []).length, 1, tab);
+    assert(html.indexOf("</main>") < html.indexOf('id="coach-panel"'), tab);
+    assert.doesNotMatch(html, /today-shortcuts|today-coach|coach-columns/);
+    if (tab === "plan") assert.match(html, /目标与方案[\s\S]*方案库/);
+  }
+  api.state.activeTab = "calendar";
+  api.state.detailOpen = true;
+  assert.match(api.html(), /class="coach-workspace coach-panel"[^>]+aria-hidden="true" inert/);
+  api.state.detailOpen = false;
+  api.state.activeTab = "settings";
+  api.state.settingsSection = "coach";
+  const settings = api.html();
+  assert.doesNotMatch(settings, /data-conversation|coach-panel/);
+  assert.equal((settings.match(/data-coach-settings/g) || []).length, 1);
+});
+
 test("Today honors a same-day AI suggestion below formal plans and above the offline baseline", () => {
   const api = fixture();
   api.add("daily_reviews", { id: "fixture-review", version: 1, status: "generated", date: api.date,
@@ -63,7 +85,7 @@ test("morning nulls stay missing rather than falling back to incompatible legacy
   const html = api.html().split('class="today-journal"')[1];
   assert.match(html, /精力<\/span><strong class="is-missing">未记录/);
   assert.match(html, /疲劳<\/span><strong class="">0 \/ 5/);
-  assert.match(html, /不适<\/span><strong class="is-missing">未记录/);
+  assert.match(html, /身体感受<\/span><strong class="is-missing">未记录/);
   assert.match(html, /手机晨起状态只读/);
 });
 
@@ -95,6 +117,33 @@ test("all new UI assets are local and included in the offline allowlist", () => 
     assert(fs.existsSync(path.join(root, `assets/icons/feather/${icon}.svg`)), icon);
     assert(sw.includes(`"${icon}"`), icon);
   }
-  assert(sw.includes('"./src/desktop-theme.css?v=20261203-u1"'));
-  assert(sw.includes('"./assets/illustrations/today-walk.png"'));
+  const page = fs.readFileSync(path.join(root, "index.html"), "utf8");
+  for (const asset of ["desktop-theme.css","app.js","movements.js","movements.css"]) {
+    const version = `"./src/${asset}?v=20261228-u18"`;
+    assert(page.includes(version) && sw.includes(version), asset + " must share its offline revision");
+  }
+  for (const asset of ["assets/coach/deepseek.svg", "assets/coach/openai.svg", "assets/motion/renderer.js", "assets/motion/catalog.json", "src/movements.js", "src/movements.css"]) {
+    assert(sw.includes("./" + asset), asset + " must be available offline");
+  }
+});
+
+test("future and empty current dates lead straight to the coach without requiring a workout", () => {
+  const api = fixture();
+  api.state.selectedDate = new Date(Date.parse(api.date) + 86400000).toISOString().slice(0,10);
+  assert.match(api.renderSelectedSummary(), /和教练安排这一天/);
+  api.state.selectedDate = api.date;
+  assert.match(api.renderSelectedSummary(), /data-open-coach/);
+  assert.doesNotMatch(api.coach.workspace(), /剪贴板|导入|导出|粘贴/);
+  assert.equal(api.state.workouts.length, 0);
+});
+
+test("coach sees the last schedule change even if an older version synced later", () => {
+  const api = fixture();
+  const date = api.date;
+  for (const [id, adjustedAt, updatedAt, title] of [
+    ["older", "08", "12", "旧安排"], ["newer", "10", "10", "最新安排"]
+  ]) api.add("plan_adjustments", {id, date, adjustedAt:date+"T"+adjustedAt+":00:00Z",
+    updatedAt:date+"T"+updatedAt+":00:00Z", toSnapshot:{date,trainingType:"easy_walk",title}});
+  assert.match(api.html(),/最新安排/);
+  assert.doesNotMatch(api.html(),/旧安排/);
 });
