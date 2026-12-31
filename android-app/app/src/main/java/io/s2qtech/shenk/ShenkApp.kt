@@ -4,7 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -20,8 +20,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -122,7 +120,14 @@ fun ShenkApp(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    val showNavigation = timerEngineState == TimerEngineState.IDLE || pager.settledPage != TRAINING_PAGE
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        .then(if (showNavigation) Modifier.statusBarsPadding() else Modifier)) {
+        if (showNavigation) {
+            PagerDrivenPrimaryPageIndicator(pagerState = pager) { page ->
+                scope.launch { pager.animatePrimaryPage(page) }
+            }
+        }
         HorizontalPager(
             state = pager,
             beyondViewportPageCount = PRIMARY_PAGE_RETENTION_RADIUS,
@@ -166,10 +171,15 @@ fun ShenkApp(
                     CALENDAR_PAGE -> CalendarScreen(
                         repository = calendarRepository,
                         onReady = { primaryPagesReady[CALENDAR_PAGE] = true },
+                        onTraining = { guidance ->
+                            trainingLaunch = TrainingLaunchRequest(LocalDate.now(), guidance)
+                            scope.launch { pager.animatePrimaryPage(TRAINING_PAGE) }
+                        },
                     )
                     TODAY_PAGE -> TodayRoute(
                         repository = todayRepository,
                         recordRepository = calendarRepository,
+                        routineRepository = routineLibraryRepository,
                         reminderStore = reminderStore,
                         cloudConnectionManager = cloudConnectionManager,
                         onReady = { primaryPagesReady[TODAY_PAGE] = true },
@@ -194,15 +204,6 @@ fun ShenkApp(
                     )
                 }
             }
-        }
-        if (timerEngineState == TimerEngineState.IDLE || pager.settledPage != TRAINING_PAGE) {
-            PagerDrivenPrimaryPageIndicator(
-                pagerState = pager,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 4.dp),
-            )
         }
     }
 

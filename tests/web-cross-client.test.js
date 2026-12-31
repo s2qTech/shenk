@@ -289,5 +289,57 @@ test("the visible timer draft saves once, keeps exact seconds and leaves unrepor
   assert.equal(log.timerSessionId, session.id);
   assert.equal(log.durationSec, 375);
   assert.equal(log.perceivedEffort, undefined);
+  assert.equal(log.subjectiveResult, undefined);
   assert.equal(api.renderPendingTraining(), "");
+});
+
+test("timer feedback belongs to one confirmed session and never inherits another workout's rating", async () => {
+  const api = await ready(loadWebApp());
+  const session = fixture("timer_sessions");
+  session.data.date = api.state.selectedDate;
+  session.data.actualSeconds = session.data.activeSeconds = 375;
+  const previous = {
+    entity: "training_logs", id: "earlier", revision: 1, contractVersion: "2.0",
+    data: { id: "earlier", date: session.data.date, source: "manual", status: "completed", type: "strength",
+      perceivedEffort: 9, subjectiveResult: "吃力", calendarVisible: true, countsTowardTraining: true }
+  };
+  await seed(api, [previous, session]);
+  api.state.ready = true;
+  api.openTimerSessionTrainingDraft({ dataset: { sessionId: session.id } });
+  assert.match(api.app.innerHTML, /data-feel="吃力" aria-pressed="false"/);
+  assert.match(api.app.innerHTML, /name="perceivedEffort"[^>]+value=""/);
+  const draft = api.state.editorDrafts.training;
+  const fields = { ...draft, timerSessionIds: JSON.stringify(draft.timerSessionIds), subjectiveResult: "合适" };
+  for (const score of ["0", "5.3", "11"]) {
+    await assert.rejects(api.handleTrainingSubmit(submit({ ...fields, perceivedEffort: score })), /体感强度/);
+  }
+  assert.equal(api.state.records.training_logs.length, 1);
+  await api.handleTrainingSubmit(submit({ ...fields, perceivedEffort: "6" }));
+  const saved = api.state.records.training_logs.find(row => row.data.timerSessionId === session.id);
+  assert.equal(saved.contractVersion, "2.0");
+  assert.equal(saved.data.perceivedEffort, 6);
+  assert.equal(saved.data.subjectiveResult, "合适");
+  assert.equal(saved.data.durationSec, 375);
+  assert.equal(api.state.records.training_logs.find(row => row.id === previous.id).data.perceivedEffort, 9);
+  await api.handleTrainingSubmit(submit({ ...fields, trainingLogId: saved.id, perceivedEffort: "", subjectiveResult: "" }));
+  const cleared = api.state.records.training_logs.find(row => row.id === saved.id);
+  assert.equal(cleared.data.perceivedEffort, undefined);
+  assert.equal(cleared.data.subjectiveResult, undefined);
+  assert.equal(cleared.data.durationSec, 375);
+  assert.equal(api.state.records.training_logs.length, 2);
+});
+
+test("manual feedback is optional for v1 and hidden values are ignored when logging rest", async () => {
+  const api = await ready(loadWebApp());
+  const fields = { date: "2026-10-01", type: "strength", status: "completed", perceivedEffort: "8", subjectiveResult: "吃力" };
+  await api.handleTrainingSubmit(submit(fields));
+  const first = api.state.records.training_logs[0];
+  assert.equal(first.contractVersion, "1.0");
+  assert.equal(first.data.perceivedEffort, 8);
+  assert.equal(first.data.subjectiveResult, "吃力");
+  const date = "2026-10-02";
+  await api.handleTrainingSubmit(submit({ ...fields, date, type: "rest", status: "rested" }));
+  const rest = api.state.records.training_logs.find(row => row.data.date === date);
+  assert.equal(rest.data.perceivedEffort, undefined);
+  assert.equal(rest.data.subjectiveResult, undefined);
 });

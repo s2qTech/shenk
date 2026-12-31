@@ -44,6 +44,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -77,7 +78,8 @@ import io.s2qtech.shenk.model.GuidanceSource
 import io.s2qtech.shenk.model.EntityOwnership
 import io.s2qtech.shenk.model.SharedRecordKey
 import io.s2qtech.shenk.model.TodayPrimaryAction
-import io.s2qtech.shenk.model.TodayPrimaryActionResolver
+import io.s2qtech.shenk.model.RoutineTemplate
+import io.s2qtech.shenk.sync.RoutineLibraryRepository
 import io.s2qtech.shenk.model.TodayGuidance
 import io.s2qtech.shenk.sync.CalendarRecordRepository
 import io.s2qtech.shenk.sync.TodayRecordRepository
@@ -107,6 +109,7 @@ private enum class TodaySheet { MORNING, PRE_WORKOUT, RECORD_DAY, REMINDERS, CON
 fun TodayRoute(
     repository: TodayRecordRepository,
     recordRepository: CalendarRecordRepository,
+    routineRepository: RoutineLibraryRepository,
     reminderStore: ReminderSettingsStore,
     cloudConnectionManager: CloudConnectionManager,
     onReady: () -> Unit = {},
@@ -116,6 +119,13 @@ fun TodayRoute(
 ) {
     val date = rememberCurrentDate()
     val records by remember(repository, date) { repository.observe(date) }.collectAsState(initial = null)
+    val plannedId = records?.guidance?.takeIf { it.source == GuidanceSource.FORMAL_PLAN }?.routineId
+    val library by remember(routineRepository) { routineRepository.observeLibrary() }.collectAsState(initial = null)
+    val routine = library?.routines?.firstOrNull { it.id == plannedId && it.executable }
+    val noRoutine = library?.routines?.none { it.executable } == true
+    val welcome = noRoutine && records?.hasTrainingHistory == false &&
+        records?.guidance?.source == GuidanceSource.LOCAL_SUGGESTION
+    var phase by remember(date, routine, records?.guidance) { mutableStateOf<Int?>(null) }
     var sheet by remember(date) { mutableStateOf<TodaySheet?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -203,9 +213,14 @@ fun TodayRoute(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            TodayDestinationBar(
-                onData = onData,
-                onPlanning = onPlanning,
+            InkTodayDock(
+                guidance = records?.guidance, routine = routine,
+                welcome = welcome, noRoutine = noRoutine, actualLog = records?.actualLog,
+                onData = onData, onPlanning = onPlanning,
+                onTraining = { onTraining(records?.guidance) },
+                onRecordDay = { sheet = TodaySheet.RECORD_DAY },
+                onPreview = { phase = 0 },
+                onReview = { sheet = TodaySheet.DAILY_REVIEW },
                 onSettings = { sheet = TodaySheet.SETTINGS },
             )
         },
@@ -221,9 +236,17 @@ fun TodayRoute(
             dailyReviewState = dailyReviewState,
             onDailyReview = { sheet = TodaySheet.DAILY_REVIEW },
             onCoach = onPlanning,
-            onTraining = { onTraining(records?.guidance) },
+            routine = routine,
+            welcome = welcome,
+            onPreview = { phase = it },
             onRecordDay = { sheet = TodaySheet.RECORD_DAY },
         )
+    }
+
+    if (routine != null && phase != null) {
+        InkRoutineSheet(routine, phase ?: 0, onExit = { phase = null },
+            onStart = { phase = null; onTraining(records?.guidance) },
+            onAdjust = { phase = null; onPlanning() })
     }
 
     when (sheet) {
@@ -464,26 +487,23 @@ private fun TodayScreen(
     dailyReviewState: io.s2qtech.shenk.sync.DailyReviewState,
     onDailyReview: () -> Unit,
     onCoach: () -> Unit,
-    onTraining: () -> Unit,
+    routine: RoutineTemplate?,
+    welcome: Boolean,
+    onPreview: (Int) -> Unit,
     onRecordDay: () -> Unit,
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .testTag("today-screen"),
     ) {
+        val available = maxHeight
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .statusBarsPadding()
-                .padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 18.dp),
+                .padding(horizontal = 19.dp),
         ) {
-            SpaceHeading(
-                if (records?.guidance?.source == GuidanceSource.ACTUAL) "今天的记录" else "今天，状态如何？",
-                date.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)),
-            )
-            Spacer(Modifier.height(18.dp))
 
             val guidance = records?.guidance
             if (guidance == null) {
@@ -494,141 +514,30 @@ private fun TodayScreen(
                     modifier = Modifier.fillMaxWidth().testTag("today-loading"),
                 )
             } else {
-                GuidanceBlock(
-                    guidance = guidance,
-                    onTraining = onTraining,
-                    onRecordDay = onRecordDay,
-                )
+                InkToday(date, guidance, routine, available, records.actualLog, welcome, onPreview)
+                if (routine != null) {
+                    HorizontalDivider()
+                    TextButton(onRecordDay, modifier = Modifier.fillMaxWidth().testTag("today-record-day")) {
+                        Text("手动记录训练、休息或未练")
+                    }
+                }
             }
-            if (!cloudConfigured) {
-                Spacer(Modifier.height(12.dp))
-                CloudSetupPrompt(onClick = onConnect)
-            }
-            Spacer(Modifier.height(18.dp))
 
+            if (!cloudConfigured) {
+                CloudSetupPrompt(onClick = onConnect)
+                Spacer(Modifier.height(14.dp))
+            }
             MorningStatusSection(
                 records = records,
                 onMorning = onMorning,
                 onPreWorkout = onPreWorkout,
             )
-            Spacer(Modifier.height(22.dp))
-            CoachReviewSection(
-                state = dailyReviewState,
-                hasConfirmedDayRecord = records?.guidance?.source == GuidanceSource.ACTUAL,
-                onOpen = onDailyReview,
-                onCoach = onCoach,
-            )
+            val hasConfirmedDayRecord = records?.guidance?.source == GuidanceSource.ACTUAL
+            if (hasConfirmedDayRecord) {
+                Spacer(Modifier.height(22.dp))
+                CoachReviewSection(dailyReviewState, hasConfirmedDayRecord, onOpen = onDailyReview, onCoach = onCoach)
+            }
             Spacer(Modifier.height(24.dp))
-        }
-    }
-}
-
-@Composable
-private fun TodayDestinationBar(
-    onData: () -> Unit,
-    onPlanning: () -> Unit,
-    onSettings: () -> Unit,
-) {
-    ThumbActionDock(
-        actions = listOf(
-            ThumbAction(
-                label = "数据",
-                onClick = onData,
-                testTag = "today-open-data",
-                icon = Icons.AutoMirrored.Rounded.ShowChart,
-            ),
-            ThumbAction(
-                label = "教练",
-                onClick = onPlanning,
-                testTag = "today-open-planning",
-                icon = Icons.Rounded.AutoAwesome,
-            ),
-            ThumbAction(
-                label = "设置",
-                onClick = onSettings,
-                testTag = "today-open-settings",
-                icon = Icons.Rounded.Settings,
-            ),
-        ),
-        modifier = Modifier.testTag("today-destination-bar"),
-    )
-}
-
-@Composable
-private fun GuidanceBlock(
-    guidance: io.s2qtech.shenk.model.TodayGuidance,
-    onTraining: () -> Unit,
-    onRecordDay: () -> Unit,
-) {
-    val source = when (guidance.source) {
-        GuidanceSource.ACTUAL -> "今日记录"
-        GuidanceSource.FORMAL_PLAN -> "正式计划"
-        GuidanceSource.LOCAL_SUGGESTION -> "本地建议"
-    }
-    GuidanceSurface(Modifier.testTag("today-guidance")) {
-        Column {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val showArt = maxWidth >= 290.dp && LocalDensity.current.fontScale < 1.4f
-                val imageWidth = (maxWidth * 0.45f).coerceAtMost(174.dp)
-                if (showArt) {
-                    ReadinessOrb(Modifier.align(Alignment.CenterEnd).padding(end = 24.dp)
-                        .size((imageWidth * 0.56f).coerceAtMost(94.dp)))
-                }
-                Column(
-                    Modifier.fillMaxWidth().heightIn(min = if (showArt) 156.dp else 0.dp)
-                        .padding(start = 20.dp, end = if (showArt) imageWidth * 0.82f else 20.dp, top = 18.dp, bottom = 16.dp),
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                        shape = MaterialTheme.shapes.extraSmall,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ) {
-                        Row(Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(guidanceIcon(guidance.trainingType), contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(source, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    Spacer(Modifier.height(9.dp))
-                    Text(guidance.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    guidance.estimatedMinutes?.let {
-                        Spacer(Modifier.height(3.dp))
-                        Text(if (it <= 0) "不安排训练" else "约 $it 分钟",
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary)
-                    }
-                    guidance.note?.takeIf { it.isNotBlank() }?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            if (guidance.movementIds.isNotEmpty()) {
-                Box(Modifier.padding(horizontal = 16.dp)) { MovementLinks(guidance.movementIds) }
-            }
-            when (TodayPrimaryActionResolver.resolve(guidance)) {
-                TodayPrimaryAction.NONE -> Unit
-                TodayPrimaryAction.RECORD_DAY -> Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-                    TodayGuidanceButton("记录训练或休息", onRecordDay, "today-record-day")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TodayGuidanceButton(label: String, onClick: () -> Unit, testTag: String) {
-    Button(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(testTag),
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Box(Modifier.fillMaxWidth()) {
-            Text(label, modifier = Modifier.align(Alignment.Center), fontWeight = FontWeight.SemiBold)
-            Icon(
-                Icons.AutoMirrored.Rounded.ArrowForward,
-                contentDescription = null,
-                modifier = Modifier.align(Alignment.CenterEnd).size(20.dp),
-            )
         }
     }
 }
@@ -653,14 +562,6 @@ private fun TodaySecondaryActionButton(
             modifier = Modifier.size(18.dp),
         )
     }
-}
-
-private fun guidanceIcon(type: String): ImageVector = when (type) {
-    "strength", "travel_strength" -> Icons.Rounded.FitnessCenter
-    "quality_walk" -> Icons.AutoMirrored.Rounded.DirectionsRun
-    "easy_walk" -> Icons.AutoMirrored.Rounded.DirectionsWalk
-    "rest" -> Icons.Rounded.Bedtime
-    else -> Icons.Rounded.SelfImprovement
 }
 
 private sealed interface CoachReviewDisplayState {

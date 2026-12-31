@@ -1,6 +1,15 @@
 {
   "schema": "shenk_project_guardrails/v1",
-  "updatedAt": "2026-12-29",
+  "updatedAt": "2026-12-30",
+  "inkInterface": {
+    "package": "U22",
+    "decision": "docs/adr/0024-ink-training.md",
+    "scope": ["web", "independent_timer", "native_android"],
+    "productionDeploymentAuthorized": true,
+    "androidVersionCode": 20,
+    "localRollbackVersionCode": 21,
+    "record": "docs/u22-ink-training.md"
+  },
   "webTimerDelivery": {
     "package": "U19",
     "origin": "https://web.shenk.top",

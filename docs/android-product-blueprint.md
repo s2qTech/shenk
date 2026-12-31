@@ -1,3 +1,5 @@
+> U22 采用[第三版动作剪影与训练界面](adr/0024-ink-training.md)。该决定更新下文旧视觉与入口布局约定，保留三页、手势、可访问性与业务边界。
+
 # Android Product Blueprint
 
 Updated: 2026-08-22

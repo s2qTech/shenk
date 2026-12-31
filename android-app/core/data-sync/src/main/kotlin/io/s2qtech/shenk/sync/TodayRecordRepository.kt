@@ -11,6 +11,7 @@ import io.s2qtech.shenk.model.SharedEntityOwner
 import io.s2qtech.shenk.model.SharedRecord
 import io.s2qtech.shenk.model.StatusCheckin
 import io.s2qtech.shenk.model.TodayGuidance
+import io.s2qtech.shenk.model.TrainingLog
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -35,6 +36,8 @@ data class TodayRecords(
     val latestMetric: BodyMetric?,
     val effectiveStatus: EffectiveStatus,
     val guidance: TodayGuidance,
+    val actualLog: TrainingLog? = null,
+    val hasTrainingHistory: Boolean = false,
 )
 
 class TodayRecordRepository(
@@ -63,6 +66,7 @@ class TodayRecordRepository(
         val preWorkout = parsedCheckins.filter {
             it.date == dateText && it.kind == CheckinKind.PRE_WORKOUT
         }.maxByOrNull { it.observedAt }
+        val day = GuidanceResolution.resolve(date, logs, plans, adjustments, reviews)
         TodayRecords(
             date = dateText,
             morning = morning,
@@ -72,7 +76,9 @@ class TodayRecordRepository(
             }.maxByOrNull { it.observedAt },
             latestMetric = parsedMetrics.maxByOrNull { it.observedAt },
             effectiveStatus = EffectiveStatusResolver.resolve(morning, preWorkout),
-            guidance = GuidanceResolution.resolve(date, logs, plans, adjustments, reviews).guidance,
+            guidance = day.guidance,
+            actualLog = day.actualLogs.firstOrNull(),
+            hasTrainingHistory = logs.isNotEmpty() || plans.isNotEmpty() || adjustments.isNotEmpty() || reviews.isNotEmpty(),
         )
     }.flowOn(Dispatchers.Default)
 

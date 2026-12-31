@@ -37,13 +37,15 @@ server {
         add_header Referrer-Policy "no-referrer" always;
         try_files /timer/index.html =404;
     }
-    location ~ ^/timer/((timer-(execution|preview|session)-core|timer-(guidance|motion)|voice-pack|renderer|sw)\.js|timer\.css|timer-icon\.svg|manifest\.webmanifest)$ {
+    location ~ ^/timer/((timer-(execution|preview|session)-core|timer-(guidance|motion)|voice-pack|renderer|ink|sw)\.js|timer\.css|timer-icon\.svg|manifest\.webmanifest|inter-latin\.woff2|Inter-OFL\.txt)$ {
         root /var/www/shenk;
         types {
             application/javascript js;
             text/css css;
             image/svg+xml svg;
             application/manifest+json webmanifest;
+            font/woff2 woff2;
+            text/plain txt;
         }
         try_files $uri =404;
     }
@@ -54,6 +56,10 @@ server {
     }
     location = /assets/motion/catalog.json { default_type application/json; try_files $uri =404; }
     location = /assets/motion/renderer.js { default_type application/javascript; try_files $uri =404; }
+    location = /assets/motion/ink.js { default_type application/javascript; try_files $uri =404; }
+    location ~ ^/assets/motion/art/(march|squat|stretch|wallpush|plank|walk)\.png$ { types { image/png png; } try_files $uri =404; }
+    location = /assets/fonts/inter-latin.woff2 { types { font/woff2 woff2; } try_files $uri =404; }
+    location = /assets/fonts/Inter-OFL.txt { default_type text/plain; try_files $uri =404; }
     location ~ ^/assets/coach/(deepseek|openai)\.svg$ { types { image/svg+xml svg; } try_files $uri =404; }
     location = /assets/coach/LICENSE.txt { default_type text/plain; try_files $uri =404; }
     location = /assets/illustrations/today-walk.png { try_files $uri =404; }

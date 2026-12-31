@@ -143,6 +143,16 @@ class MainActivityTest {
     }
 
     @Test
+    fun firstVisitOffersTheCoachBeforeThereIsARoutine() {
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("today-coach-plan").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("today-coach-plan").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("coach-input").assertIsDisplayed()
+        composeRule.onNodeWithTag("coach-generate").assertIsNotEnabled()
+    }
+
+    @Test
     fun fallbackSuggestionWithoutRoutineOpensDirectRecordInsteadOfTimer() {
         composeRule.onNodeWithTag("today-screen").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("today-open-training").fetchSemanticsNodes().isEmpty())
@@ -155,6 +165,9 @@ class MainActivityTest {
         composeRule.onNodeWithTag("primary-pager").performTouchInput { swipeRight() }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("calendar-screen").assertIsDisplayed()
+        composeRule.onNodeWithTag("calendar-month").assertIsDisplayed()
+        composeRule.onNodeWithTag("month-day-${java.time.LocalDate.now()}").assertIsSelected()
+        composeRule.onNodeWithTag("calendar-switch").performClick()
         composeRule.onNodeWithTag("calendar-agenda").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("calendar-return-today").fetchSemanticsNodes().isEmpty())
 
@@ -408,7 +421,7 @@ class MainActivityTest {
         composeRule.onNodeWithTag("plan-patch-input").assertDoesNotExist()
         composeRule.onNodeWithTag("coach-input").performTextInput("帮我安排明天的训练")
         composeRule.onNodeWithTag("coach-generate").assertIsEnabled()
-        composeRule.onNodeWithText("教练设置").performScrollTo().performClick()
+        composeRule.onNodeWithText("教练设置").assertIsDisplayed().performClick()
         composeRule.waitUntil(5000) { composeRule.onAllNodesWithText("鼓励").fetchSemanticsNodes().isNotEmpty() }
         composeRule.onNodeWithText("鼓励").performClick()
         composeRule.onNodeWithText("详细讲解").performClick()
@@ -417,11 +430,26 @@ class MainActivityTest {
     }
 
     @Test
+    fun progressShortcutOpensTheEditorAndWaitsForConfirmation() {
+        composeRule.onNodeWithTag("today-open-data").performClick()
+        composeRule.onNodeWithText("记录一次进展").performScrollTo().performClick()
+        composeRule.onNodeWithTag("coach-progress-confirm").assertIsNotEnabled()
+        composeRule.onNodeWithTag("coach-progress-text").performTextInput("今天上到三楼只歇了一次")
+        composeRule.onNodeWithTag("coach-progress-confirm").assertIsEnabled()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("coach-progress-text").assertDoesNotExist()
+        composeRule.onNodeWithText("今天上到三楼只歇了一次").assertDoesNotExist()
+    }
+
+    @Test
     fun dataHasOneFixedNativeEntryOnToday() {
         composeRule.onNodeWithTag("today-destination-bar").assertIsDisplayed()
         composeRule.onNodeWithTag("today-open-data").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("data-screen").assertIsDisplayed()
         composeRule.onNodeWithTag("shenk-sheet-drag-handle", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("week-chart").assertIsDisplayed()
+        composeRule.onNodeWithTag("open-body-trends").assertIsDisplayed().performClick()
         composeRule.onNodeWithTag("data-metric-weight").assertIsDisplayed()
         composeRule.onNodeWithTag("data-metric-body_fat").assertIsDisplayed().performClick()
         composeRule.waitForIdle()

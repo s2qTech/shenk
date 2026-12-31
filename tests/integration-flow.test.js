@@ -10,6 +10,7 @@ function loadAppTestApi() {
   const corePath = path.join(__dirname, "..", "src", "sync-profile-core.js");
   const storagePath = path.join(__dirname, "..", "src", "snapshot-storage.js");
   const entityStorePath = path.join(__dirname, "..", "src", "entity-store.js");
+  const sessionViewPath = path.join(__dirname, "..", "src", "session-view.js");
   const source = fs.readFileSync(appPath, "utf8");
   const coreSource = fs.readFileSync(corePath, "utf8");
   const storageSource = fs.readFileSync(storagePath, "utf8");
@@ -81,6 +82,7 @@ function loadAppTestApi() {
   vm.runInContext(coreSource, context, { filename: corePath });
   vm.runInContext(storageSource, context, { filename: storagePath });
   vm.runInContext(entityStoreSource, context, { filename: entityStorePath });
+  vm.runInContext(fs.readFileSync(sessionViewPath, "utf8"), context, { filename: sessionViewPath });
   vm.runInContext(instrumented, context, { filename: appPath });
   return context.__shenkeIntegrationTest;
 }

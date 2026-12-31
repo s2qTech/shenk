@@ -118,12 +118,12 @@ test("all new UI assets are local and included in the offline allowlist", () => 
     assert(sw.includes(`"${icon}"`), icon);
   }
   const page = fs.readFileSync(path.join(root, "index.html"), "utf8");
-  for (const asset of ["desktop-theme.css","app.js","sync-profile-core.js","movements.js","movements.css"]) {
-    const revision = asset.startsWith("movements.") ? "20261228-u18" : "20261229-u19";
+  for (const asset of ["desktop-theme.css","app.js","sync-profile-core.js","movements.js","movements.css","coach.css","coach.js","session-view.js"]) {
+    const revision = asset === "sync-profile-core.js" ? "20261229-u19" : "20261229-u22";
     const version = `"./src/${asset}?v=${revision}"`;
     assert(page.includes(version) && sw.includes(version), asset + " must share its offline revision");
   }
-  for (const asset of ["assets/coach/deepseek.svg", "assets/coach/openai.svg", "assets/motion/renderer.js", "assets/motion/catalog.json", "src/movements.js", "src/movements.css"]) {
+  for (const asset of ["assets/coach/deepseek.svg", "assets/coach/openai.svg", "assets/motion/renderer.js", "assets/motion/ink.js", "assets/motion/catalog.json", "src/movements.js", "src/movements.css"]) {
     assert(sw.includes("./" + asset), asset + " must be available offline");
   }
 });

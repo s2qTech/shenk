@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.s2qtech.shenk.model.BodyMetric
 import io.s2qtech.shenk.model.CheckinKind
 import io.s2qtech.shenk.model.StatusCheckin
+import io.s2qtech.shenk.model.TrainingLog
 import java.time.LocalDate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -21,24 +22,45 @@ import org.junit.runner.RunWith
 class TodayRecordRepositoryInstrumentedTest {
     private lateinit var database: ShenkDatabase
     private lateinit var repository: TodayRecordRepository
+    private lateinit var calendar: CalendarRecordRepository
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         database = Room.inMemoryDatabaseBuilder(context, ShenkDatabase::class.java).build()
         var sequence = 0
-        repository = TodayRecordRepository(
-            LocalFirstRepository(
-                database = database,
-                localDeviceId = "synthetic-device",
-                nextId = { "synthetic-operation-${sequence++}" },
-            ),
+        val records = LocalFirstRepository(
+            database = database,
+            localDeviceId = "synthetic-device",
+            nextId = { "synthetic-operation-${sequence++}" },
         )
+        repository = TodayRecordRepository(records)
+        calendar = CalendarRecordRepository(records)
     }
 
     @After
     fun tearDown() {
         database.close()
+    }
+
+    @Test
+    fun todayAndCalendarShowTheSameConfirmedSecondsAndFeedback() {
+        runBlocking {
+            val date = LocalDate.of(2100, 1, 2)
+            assertEquals(false, repository.observe(date).first().hasTrainingHistory)
+            val done = TrainingLog("synthetic-actual", date.toString(), "strength", "short_version", "manual",
+                durationSec = 375, perceivedEffort = 6, subjectiveResult = "吃力")
+            calendar.saveTrainingLog(done)
+            calendar.saveTrainingLog(done.copy(id = "synthetic-private", calendarVisible = false, durationSec = 420))
+            val today = repository.observe(date).first()
+            assertEquals(calendar.observeRange(date, date).first().single().actualLogs.single(), today.actualLog)
+            assertEquals(375, today.actualLog?.durationSec)
+            assertEquals(6, today.actualLog?.perceivedEffort)
+            assertEquals("吃力", today.actualLog?.subjectiveResult)
+            val tomorrow = repository.observe(date.plusDays(1)).first()
+            assertEquals(true, tomorrow.hasTrainingHistory)
+            assertNull(tomorrow.actualLog)
+        }
     }
 
     @Test

@@ -168,7 +168,7 @@
     timer: { label: "训练", icon: "activity" },
     plan: { label: "教练", icon: "conversation" },
     records: { label: "记录", icon: "list" },
-    data: { label: "数据", icon: "bar-chart-2" },
+    data: { label: "进展", icon: "bar-chart-2" },
     settings: { label: "设置", icon: "settings" }
   };
 
@@ -326,7 +326,8 @@
     todayMetric: "weightKg",
     coachFocus: false,
     coachDetails: false,
-    timerExpanded: false,
+    coachOpen: false,
+    scene: "all",
     detailOpen: false,
     editMode: false,
     message: "",
@@ -338,6 +339,8 @@
     },
     timerFrameUrl: "",
     dataView: "summary",
+    previousWeek: false,
+    weekRecords: false,
     settingsSection: "cloud",
     feedbackDays: 14,
     feedbackExport: null,
@@ -366,7 +369,7 @@
     app, state, today: todayISO, escape: escapeHtml, icon: uiIcon, render, request: syncRequest,
     focusDay(date, showPlan = false) {
       state.activeTab = "calendar";
-      state.coachFocus = state.coachDetails = false;
+      state.coachOpen = state.coachFocus = state.coachDetails = false;
       if (showPlan) openDateDrawer(date);
       else focusCalendarDate(date);
     },
@@ -1367,6 +1370,8 @@
       status: toSharedCompletionStatus(workout.status, type),
       source: workout.source || "manual",
       durationSec: toNullableNumber(workout.durationSec),
+      ...(workout.perceivedEffort != null ? { perceivedEffort: workout.perceivedEffort } : {}),
+      ...(workout.subjectiveResult ? { subjectiveResult: workout.subjectiveResult } : {}),
       distanceKm: toNullableNumber(workout.distanceKm),
       avgPaceSecPerKm: toNullableNumber(workout.avgPaceSecPerKm),
       bestPaceSecPerKm: toNullableNumber(workout.bestPaceSecPerKm),
@@ -1672,9 +1677,9 @@
     const restoreCoach = coach?.captureView();
     const panel = state.activeTab !== "settings" && coach ? coach.workspace() : "";
     const toast = state.message ? `<div class="toast-message" role="status">${escapeHtml(state.message)}</div>` : "";
-    const expandTimer = state.activeTab === "timer" && state.timerExpanded && !state.coachFocus;
-    const shell = ["workspace", state.coachFocus && "coach-full", state.coachDetails && "coach-details",
-      expandTimer && "timer-expanded"].filter(Boolean).join(" ");
+    const withCoach = state.coachOpen || state.coachFocus || state.activeTab === "plan";
+    const shell = ["workspace", withCoach && "coach-open", state.coachFocus && "coach-full",
+      state.coachDetails && "coach-details"].filter(Boolean).join(" ");
     const timer = app.querySelector("[data-timer-frame]");
     // Keeping the iframe connected preserves the independent timer during chat and sync.
     if (state.activeTab === "timer" && (state.timerFrameUrl || !moves) && timer && timer.getAttribute("src") === (state.timerFrameUrl || buildTimerUrl())) {
@@ -1682,8 +1687,8 @@
       workspace.className = shell;
       workspace.querySelector(".side-nav").outerHTML = renderSideNav();
       const toggle = workspace.querySelector("[data-timer-expand]");
-      toggle.textContent = state.timerExpanded ? "显示教练" : "展开计时器";
-      toggle.setAttribute("aria-pressed", String(state.timerExpanded));
+      toggle.textContent = state.coachOpen ? "收起教练" : "身刻教练 ↗";
+      toggle.setAttribute("aria-pressed", String(state.coachOpen));
       workspace.querySelector(".toast-message")?.remove();
       if (toast) workspace.insertAdjacentHTML("beforeend", toast);
       if (panel) {
@@ -1704,6 +1709,7 @@
         </div>
       `;
       bindEvents();
+      moves?.paint(app);
       const main = app.querySelector(".workspace-main");
       if (main) main.scrollTop = top;
       manageDateDrawerFocus();
@@ -1749,6 +1755,7 @@
         if (type && status && oldStatus) {
           updateStatusOptions(status, type.value, oldStatus.value, type.value);
           status.dataset.statusType = type.value;
+          syncEffortControls(form);
         }
       }
       form.querySelectorAll("[data-pain-option]").forEach(button => {
@@ -1778,16 +1785,17 @@
   }
 
   function renderSideNav() {
-    const tabs = ["today", "calendar", "timer", "plan", "data"];
+    const tabs = ["today", "calendar", "timer", "data"];
     return `
       <aside class="side-nav" aria-label="主导航" ${state.detailOpen ? "aria-hidden=\"true\" inert" : ""}>
         <a class="skip-link" href="${state.coachFocus ? "#coach-panel" : "#main-content"}">跳转到内容</a>
-        ${coach && !state.coachFocus && state.activeTab !== "settings" ? '<a class="skip-link skip-coach" href="#coach-panel">跳转到教练对话</a>' : ""}
-        <button type="button" class="nav-brand" data-tab="today" aria-label="身刻，返回今日"><svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 28C-7 14 5-1 16 8C28-1 39 14 16 28" fill="#ff773f"/><path d="M1 16H10L13 12L17 20L20 16H24" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>身刻</button>
+        ${coach && state.coachOpen && !state.coachFocus && state.activeTab !== "settings" ? '<a class="skip-link skip-coach" href="#coach-panel">跳转到教练对话</a>' : ""}
+        <button type="button" class="nav-brand" data-tab="today" aria-label="身刻，返回今日"><svg width="44" height="32" viewBox="0 0 44 32" aria-hidden="true"><path d="M2 17H9L16 4L28 29L35 16H42" fill="none" stroke="currentColor" stroke-width="4.3" stroke-linecap="round" stroke-linejoin="round"/></svg>身刻</button>
         <nav class="side-tabs">
           ${tabs.map((id) => renderSideTab(id)).join("")}
         </nav>
         <div class="side-bottom">
+          ${coach && state.activeTab !== "settings" && state.activeTab !== "today" ? `<button type="button" class="nav-talk" data-chat-toggle aria-label="${state.coachOpen ? "收起教练" : "打开身刻教练"}" aria-expanded="${state.coachOpen}">${scoreView.wave}<span>教练</span></button>` : ""}
           ${renderSideTab("settings", "settings-tab")}
         </div>
       </aside>
@@ -1796,7 +1804,7 @@
 
   function renderSideTab(id, extraClass = "") {
     const item = APP_ICON_META[id];
-    const active = id === (state.coachFocus ? "plan" : state.activeTab);
+    const active = id === (state.coachFocus ? "plan" : state.activeTab === "records" || state.activeTab === "plan" ? "data" : state.activeTab);
     return `
       <button type="button" class="side-tab ${extraClass} ${active ? "active" : ""}" ${active ? 'aria-current="page"' : ""} data-tab="${id}" title="${item.label}">
         ${uiIcon(item.icon)}
@@ -1806,6 +1814,7 @@
   }
 
   function renderActiveTab() {
+    if (state.coachDetails && !(state.activeTab === "timer" && state.timerFrameUrl)) return renderPlanWorkspace();
     if (state.activeTab === "today") return renderTodayPage();
     if (state.activeTab === "plan") return renderPlanWorkspace();
     if (state.activeTab === "timer") {
@@ -1825,10 +1834,7 @@
     }
 
     return `
-      <section class="calendar-page">
-        ${renderPageHead("训练日历")}
-        <div data-calendar-area="true">${renderCalendar()}</div>
-      </section>
+      <section class="calendar-page" aria-label="训练日历" data-calendar-area="true">${renderCalendar()}</section>
     `;
   }
 
@@ -1867,35 +1873,116 @@
     </section>`;
   }
 
+  const scoreView = window.ShenkSessionView;
+
+  function todayRoutine(date) {
+    if (getWorkoutByDate(date)) return;
+    const plan = getEffectivePlanForDate(date)?.data;
+    if (!plan?.routineId || !canExecuteCachedRoutine(plan.routineId)) return;
+    return findSharedRecord("routine_templates",plan.routineId).data;
+  }
+
+  function recordedTitle(log) {
+    const session = log.timerSessionId && findTimerSessionById(log.timerSessionId)?.data;
+    return log.title || (session && getTimerSessionTitle(session)) || TYPE_META[log.type]?.label || "今日记录";
+  }
+
+  function todayRecordNotes(log) {
+    const notes = formatPublicNotes(log.notes);
+    const session = log.timerSessionId && findTimerSessionById(log.timerSessionId)?.data;
+    if (!session || !notes) return notes;
+    // The header already names this session. Leave edited notes and the stored log intact.
+    const generated = formatPublicNotes(timerSessionNote({ ...session, notes: "" }));
+    if (notes === generated) return "";
+    return generated && notes.startsWith(generated + "；") ? notes.slice(generated.length + 1) : notes;
+  }
+
   function renderTodayPage() {
     const date = todayISO();
-    const dateLabel = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "long" }).format(parseIsoDate(date));
+    const day = parseIsoDate(date);
+    const label = `${day.getMonth()+1}月${day.getDate()}日 周${"日一二三四五六"[day.getDay()]}`;
     const actual = getWorkoutByDate(date);
-    const formal = getEffectivePlanForDate(date);
-    const guidance = formal?.data || getRecommendation(date);
-    const type = actual?.type || (formal ? toLegacyTrainingType(guidance.trainingType || guidance.type) : guidance.type);
-    const title = actual ? TYPE_META[actual.type]?.label || "今日记录" : (guidance.title || TYPE_META[type]?.label || "今日安排");
+    const formal = actual ? null : getEffectivePlanForDate(date)?.data;
+    const routine = todayRoutine(date);
+    const summary = routine && scoreView.describe(routine);
+    const guidance = actual || formal || getRecommendation(date);
+    const type = formal ? toLegacyTrainingType(formal.trainingType || formal.type) : guidance.type;
+    const pending = !actual && getAllTimerSessions().find(e =>
+      (e.data || e).date === date && getTimerSessionHandling(e).action === "draftable");
+    const noRoutine = !routine && !actual && !pending && !getRoutineLibraryEntries().some(row=>canExecuteCachedRoutine(row.id));
+    const welcome = noRoutine && !formal && !guidance.coach && !state.workouts.length &&
+      !["daily_plan_items","plan_adjustments","daily_reviews"].some(key=>state.records[key]?.some(row=>!row.deletedAt));
+    const rested = type === "rest", skipped = !rested && actual?.status === "skipped";
+    const title = welcome ? "从哪里开始？" : actual ? (rested ? "今天休息" : skipped ? "今天没练" :
+      recordedTitle(actual)) : guidance.title || routine?.title || TYPE_META[type]?.label || "今日安排";
     const source = actual ? "实际记录" : formal ? "正式计划" : guidance.coach ? "教练建议" : "本地建议";
-    const minutes = actual ? (actual.durationSec == null ? null : actual.durationSec / 60) : (formal ? guidance.estimatedMinutes : guidance.minutes);
-    const note = actual ? "今天的训练情况已确认。" : formal ? (guidance.notes || "按自己的节奏，查看今天的安排。")
-      : guidance.coach ? guidance.reasons[0] : "可按今天的体感调整时长。";
+    const minutes = actual ? actual.durationSec / 60 : summary ? summary.seconds / 60 : formal ? formal.estimatedMinutes : guidance.minutes;
+    const hasTime = minutes > 0 && Number.isFinite(+minutes);
+    const duration = hasTime ? scoreView.duration(Math.round(minutes * 60)) : "";
+    const scene = routine ? getRoutineSceneLabel(routine.scene) : "";
+    const meta = welcome ? ["身刻教练"] : routine ? [scene, summary.scope] : actual ? [source,getStatusLabel(actual.status,actual.type)] :
+      [source,formal ? "等待记录" : "尚未确认"];
+    const feedback = actual && [actual.subjectiveResult,
+      actual.perceivedEffort != null && "体感强度 "+actual.perceivedEffort+"/10"].filter(Boolean).join(" · ");
+    const hint = welcome ? "说说你的目标和每周有空的时间。" :
+      actual ? (rested || skipped ? "今天感觉怎么样？" : feedback ? "接下来想调整哪里？" : "今天练完感觉怎么样？") : formal ?
+      formal.notes || (routine ? "想调整强度或时间，随时告诉我。" : "需要把这项安排细化成动作吗？") :
+      guidance.coach ? guidance.reasons?.[0] : "聊聊你的目标和今天有多少时间。";
+    const talk = `<button type="button" class="coach-line" data-open-coach="${date}">
+      <strong>${scoreView.wave}身刻教练</strong><span>${escapeHtml(hint || "今天感觉怎么样？")}</span>${welcome ? "" : "<b>接着聊 ↗</b>"}
+    </button>`;
+    const record = `<button type="button" class="score-link" data-today-edit="training">${actual ? "查看今日记录" : "记录今日情况"}${scoreView.arrow}</button>`;
+    const direct = formal && moves?.links(formal.movementIds);
+    const fallbackArt = !skipped && {strength:"squat",easyWalk:"walk",qualityWalk:"walk",indoorCardio:"march",recovery:"stretch"}[type];
+    const pendingAction = pending ? `<button type="button" class="score-cta" data-action="draft-timer-session-training"
+      data-session-id="${escapeHtml((pending.data || pending).id)}">补充刚才的训练 ${scoreView.arrow}</button>` : "";
+    const unavailable = formal?.routineId && !routine;
+    const details = routine ? scoreView.score(routine,summary) :
+      `<div class="score-simple">
+        ${scoreView.art(fallbackArt)}
+        <div><strong>${welcome ? "你想让哪件事变得更轻松？" :
+          actual ? escapeHtml(feedback || "已记到今天的日历") :
+          unavailable ? "这套方案暂时无法跟练" : formal ? "今天的安排" : guidance.coach ? "教练的建议" : "按自己的节奏来"}</strong>
+          <p>${welcome ? escapeHtml([source+" · 尚未确认", guidance.title || TYPE_META[type]?.label, duration && "约 "+duration].filter(Boolean).join("　")) :
+            actual ? escapeHtml(todayRecordNotes(actual)) : unavailable ? "先同步对应方案，或请教练核对动作。" :
+            formal ? escapeHtml(formal.notes || "可以直接记录，也可以和教练聊聊。") :
+            escapeHtml(guidance.reasons?.[0] || "这里只是建议，今天练什么由你决定。")}</p>
+          ${direct || ""}
+          <div class="simple-links">${unavailable ? '<button type="button" data-tab="settings">同步设置 ↗</button>' : ""}
+          ${actual ? '<button type="button" data-tab="data">查看进展 ↗</button>' : moves?.library || ""}
+          <button type="button" data-today-edit="status">记录身体状态 ↗</button></div>
+        </div>
+      </div>`;
     return `<section class="today-page" aria-labelledby="today-title">
-      <header class="today-heading">
-        <div><h1 id="today-title">今日</h1><button type="button" class="today-date" data-date="${date}">${escapeHtml(dateLabel)}${uiIcon("calendar")}</button></div>
-        <div>${moves?.library || ""}<button type="button" class="page-status" data-tab="settings">${uiIcon("refresh-cw")}<span>${escapeHtml(getSyncLabel())}</span></button></div>
-      </header>
-      <section class="today-guidance" aria-label="今日有效指导">
-        <div class="guidance-source">${source}${actual ? " · " + escapeHtml(getStatusLabel(actual.status,actual.type)) : " · 尚未确认"}</div>
-        <h2>${escapeHtml(title)}</h2>
-        ${minutes != null ? `<p class="guidance-duration">${uiIcon("clock")}${actual ? "实际" : "约"} ${formatNumber(minutes, 0)} 分钟</p>` : ""}
-        <p class="guidance-note">${escapeHtml(note)}</p>
-        ${!actual && formal ? moves?.links(guidance.movementIds) || "" : ""}
-        <span class="readiness-orb" aria-hidden="true"></span>
-        <button type="button" class="primary today-record" data-today-edit="training">${actual ? "查看今日记录" : "记录今日情况"}${uiIcon("arrow-right")}</button>
-      </section>
-      <button type="button" class="today-talk" data-open-coach="${date}">和教练聊聊${uiIcon("arrow-right")}</button>
-      ${renderTodayJournal(date)}
-      <section class="today-trend" aria-labelledby="today-trend-title">${renderTodayTrend()}</section>
+      <div class="day-score">
+        <div class="score-heading">
+          <div class="score-meta">
+            <button type="button" data-date="${date}" aria-label="${label}，查看今日记录">${label}</button>
+            <span>${escapeHtml(meta.filter(Boolean).join(" · "))}</span>
+            ${routine ? '<span class="score-source">正式计划 · 等待记录</span>' : ""}
+          </div>
+          <h1 id="today-title" class="${title.length>10 ? "very-long" : title.length>6 ? "long" : ""}"><span>${escapeHtml(title)}</span>
+          ${!welcome && duration ? `<span class="score-amount">${!actual && !summary ? "<small>约</small>" : ""}${duration.replace(/(\d+) (分钟|秒)/g,"<b>$1</b><small>$2</small>")}</span>` : ""}</h1>
+        </div>
+        ${details}
+        <div class="score-foot">${talk}<div class="score-actions">
+          ${routine ? `<button type="button" class="score-link" data-routine-peek="${escapeHtml(routine.id)}" data-scheduled>${summary.extra ? "全部动作" : "看动作"}${scoreView.arrow}</button>
+            ${pendingAction || `<button type="button" class="score-cta" data-start-day>${scoreView.play}开始训练</button>`}` :
+            record + (pendingAction || (actual ?
+              `<button type="button" class="score-cta" data-open-coach="${date}">看简评 ${scoreView.arrow}</button>` :
+              noRoutine ? `<button type="button" class="score-cta" data-open-coach="${date}">${welcome ? "和教练聊聊" : "找教练安排"} ${scoreView.arrow}</button>` :
+              '<button type="button" class="score-cta" data-tab="timer">选择训练 '+scoreView.arrow+'</button>'))}
+        </div></div>
+      </div>
+      <div class="day-below">
+        <section class="today-journal-wrap">${renderTodayJournal(date)}
+        <div class="under-links">${routine ? record : ""}
+          <button type="button" class="score-link" data-date="${date}">今日详情 ${scoreView.arrow}</button>
+          <button type="button" class="score-link" data-tab="plan">目标与方案 ${scoreView.arrow}</button>
+          <button type="button" class="score-link" data-tab="settings">${escapeHtml(getSyncLabel())} ${scoreView.arrow}</button></div>
+        </section>
+        <section class="today-trend" aria-labelledby="today-trend-title">${renderTodayTrend()}</section>
+      </div>
     </section>`;
   }
 
@@ -2008,10 +2095,88 @@
     return renderSyncPanel();
   }
 
+  function weekSummary(anchor) {
+    const start = getWeekStartISO(anchor);
+    const today = todayISO();
+    const days = Array.from({length:7}, (_,n) => {
+      const date = dateToISO(addCalendarDays(parseIsoDate(start),n));
+      const records = date <= today ? getWorkoutsByDate(date) : [];
+      const trained = records.filter(item => {
+        if (item.type === "rest" || item.countsTowardTraining === false || !isCompletedRecord(item)) return false;
+        // Legacy display normalizes "planned" to "completed". Never use that alias to count an effort.
+        const status = findSharedRecord("training_logs", item.trainingLogId)?.data.status;
+        return status !== "planned" && status !== "rested";
+      });
+      const timed = trained.filter(item => Number.isFinite(item.durationSec) && item.durationSec >= 0);
+      return {
+        date, records, count:trained.length, timed:timed.length,
+        seconds:timed.reduce((s,row)=>s+row.durationSec,0)
+      };
+    });
+    const sum = key => days.reduce((total,d)=>total+d[key],0);
+    const count = sum("count"), timed = sum("timed"), seconds = sum("seconds");
+    const short = date => { const d = parseIsoDate(date); return (d.getMonth()+1)+"月"+d.getDate()+"日"; };
+    const label = short(start)+" — "+short(days.at(-1).date);
+    const missing = days.filter(d => d.date < today && !d.records.length).length;
+    const rest = days.filter(d=>d.records.some(w=>w.type==="rest")).length;
+    const skipped = days.filter(d=>d.records.some(w=>w.type !== "rest" && w.status==="skipped")).length;
+    const detail = [timed<count && (count-timed)+" 次没记时长",rest && rest+" 天休息",skipped && skipped+" 天未练",
+      missing && missing+" 天未记录",days.at(-1).date>=today && start<=today && "本周还在进行中"].filter(Boolean).join(" · ");
+    return {days,count,timed,seconds,label,detail};
+  }
+
+  function renderProgress() {
+    const today = todayISO();
+    const minuteText = seconds => seconds > 0 && seconds < 6 ? "&lt;0.1" :
+      formatNumber(seconds/60,1).replace(/\.0$/, "");
+    const week = weekSummary(dateToISO(addCalendarDays(parseIsoDate(today),state.previousWeek ? -7 : 0)));
+    const max = Math.max(60,...week.days.map(d=>d.seconds));
+    const caption = state.previousWeek ? "上周" : "本周";
+    const metric = getMetricByDate(today);
+    const latest = metric && [["weightKg"," kg"],["waistCm"," cm"],["bodyFatPct","%"],["muscleKg"," kg"]]
+      .find(([field])=>Number.isFinite(metric[field]));
+    const bars = week.days.map((day,i) => {
+      const label = day.timed ? scoreView.duration(day.seconds) || "0 秒" : day.count ? "未记时长" : day.records.length ? "已记录" : day.date<=today ? "未记录" : "";
+      return `<button type="button" data-date="${day.date}" aria-label="${day.date}，${label || "查看安排"}">
+        <span>${day.timed ? minuteText(day.seconds):day.count?"·":""}</span><i style="--value:${100*day.seconds/max}%"></i>
+        <small>周${"一二三四五六日"[i]}</small></button>`;
+    }).join("");
+    const goals = coach?.progressSummary?.();
+    return `<div class="progress-top">
+      <section class="progress-week" aria-label="每周训练">
+        <div class="progress-head"><strong>${week.label}</strong>
+          <div><button type="button" data-prev-week="true" aria-pressed="${state.previousWeek}">上周</button>
+          <button type="button" data-prev-week="false" aria-pressed="${!state.previousWeek}">本周</button></div></div>
+        ${week.count ? `<div class="week-numbers"><span><b>${week.count}</b>次训练</span>
+          ${week.timed ? `<span><b>${minuteText(week.seconds)}</b>${week.timed<week.count ? "分钟已记录" : "分钟"}</span>` : ""}</div>` : ""}
+        ${week.timed ? `<div class="week-bars">${bars}</div>` :
+          `<div class="week-empty">${scoreView.art("march")}<div><h2>${week.count ? "还没有记录时长" : caption+"还没有确认过训练"}</h2>
+          <button type="button" class="score-link" data-tab="calendar">查看训练日历 ${scoreView.arrow}</button></div></div>`}
+        <button type="button" class="progress-row" data-week-records><span>${caption}记录<small>${week.detail || "查看每天的训练"}</small></span>${scoreView.arrow}</button>
+        ${state.weekRecords ? `<div class="week-records">${week.days.map(d=>
+          `<button type="button" data-date="${d.date}"><b>${formatShortDate(d.date)}</b>${d.records.length ?
+            d.records.map(row=>escapeHtml(formatCalendarRecord(row))+" · "+escapeHtml(getStatusLabel(row.status,row.type))).join("，") : d.date>today?"查看安排":"未记录"} ${scoreView.arrow}</button>`).join("")}</div>` : ""}
+      </section>
+      <div class="progress-facts">
+        <div class="progress-head"><h2>我的目标</h2><button type="button" class="score-link" data-tab="plan">详情 ${scoreView.arrow}</button></div>
+        ${goals || '<p>和教练说说你最想做到的一件事。</p>'}
+        ${goals ? '<button type="button" class="progress-note" data-add-progress>记录一次进展 ↗</button>' :
+          `<button type="button" class="progress-note" data-open-coach="${today}">聊聊目标 ↗</button>`}
+        <h2>身体测量</h2>
+        <button class="progress-row" type="button" data-trend><span>${latest ? escapeHtml(metric[latest[0]])+latest[1] : "查看测量历史"}
+          <small>${latest ? "今日测量 · 查看历史" : "体重、腰围、体脂与肌肉量"}</small></span>${scoreView.arrow}</button>
+        <button class="progress-row" type="button" data-today-edit="status" data-measure-key="weightKg">＋ 补充测量 ${scoreView.arrow}</button>
+      </div>
+    </div>
+    <button type="button" class="progress-chat" data-open-coach="${today}">${scoreView.wave}身刻教练 <span>聊聊进展 ↗</span></button>`;
+  }
+
   function renderDataSummaryPage() {
     return `
       <section class="content-page data-page">
-        ${renderPageHead("数据")}
+        ${renderPageHead("进展",'<button type="button" class="score-link" data-trend>身体趋势 ↗</button>')}
+        ${renderProgress()}
+        <h2 id="measure-title" tabindex="-1">身体趋势与记录</h2>
         <div class="data-grid-layout">
           <div class="data-column data-trend-grid">
             ${["weightKg", "waistCm", "bodyFatPct", "muscleKg"].every(k => !getBodyTrendRecords(k).length) ?
@@ -2072,36 +2237,42 @@
 
   function renderTrainingHome() {
     const date = todayISO();
-    const actual = getWorkoutByDate(date);
-    const plan = getEffectivePlanForDate(date)?.data;
-    const day = actual || plan || getRecommendation(date);
-    const minutes = actual ? (actual.durationSec == null ? null : actual.durationSec / 60) : plan ? plan.estimatedMinutes : day.minutes;
-    const title = actual ? TYPE_META[actual.type]?.label || "今日记录" : day.title || TYPE_META[day.type]?.label || "今日安排";
+    const scheduled = todayRoutine(date);
     const routines = getRoutineLibraryEntries().filter(row => canExecuteCachedRoutine(row.id));
-    const scheduled = !actual && plan && routines.find(r => r.id === plan.routineId);
-    const demos = !actual && plan ? moves.links(plan.movementIds) || moves.steps(scheduled?.data.steps) : "";
+    const scenes = ["all","home","walk","recovery","travel"];
+    const show = routines.filter(r => state.scene === "all" || r.data.scene === state.scene);
+    if (scheduled) show.sort((a,b)=>Number(b.id===scheduled.id)-Number(a.id===scheduled.id));
     return `<section class="training-home">
       ${renderPageHead("训练", moves.library)}
       ${renderPendingTraining()}
-      <div class="training-current">
-        <small>${actual ? "今日记录" : plan ? "正式计划" : day.coach ? "教练建议" : "本地建议"}</small>
-        <h2>${escapeHtml(title)}</h2>
-        ${minutes > 0 ? `<p>${actual ? "实际" : "约"} ${formatNumber(minutes, 0)} 分钟</p>` : ""}
-        ${demos}
-        <div class="training-actions">
-          ${scheduled ? '<button class="primary" type="button" data-start-day>开始今日方案</button>' : ""}
-          ${!actual && plan?.movementIds?.length && !scheduled ? '<button type="button" data-guided-plan>问教练怎么练</button>' : ""}
-          <button type="button" data-start-timer>打开计时器</button>
-          <button type="button" data-today-edit="training">${actual ? "查看记录" : "记录今日情况"}</button>
+      <div class="work-list">
+        <div>
+          <div class="scene-pick" aria-label="训练场景">${scenes.map(scene =>
+            `<button type="button" data-scene="${scene}" aria-pressed="${state.scene===scene}">${scene==="all" ? "全部":getRoutineSceneLabel(scene)}</button>`).join("")}</div>
+          ${show.map(({id,data}) => {
+            const info = scoreView.describe(data);
+            const lead = info.parts.find(p => p.title==="主练") || info.parts[0];
+            return `<button type="button" class="plan-row" data-routine-peek="${escapeHtml(id)}" ${scheduled?.id === id ? "data-scheduled" : ""}>
+              <span class="mini-art">${scoreView.pose(lead)}</span>
+              <span><strong>${escapeHtml(data.title)}</strong>
+                <small>${getRoutineSceneLabel(data.scene)} · ${info.scope} · ${scoreView.duration(info.seconds)}</small></span>
+              ${scheduled?.id === id ? "<b>今天练</b>" : ""}${scoreView.arrow}</button>`;
+          }).join("") || `<div class="plans-empty">${scoreView.art("march")}<div>
+            <h2>${routines.length ? "这个场景还没有方案" : "想从哪儿开始？"}</h2>
+            <p>告诉教练想达到的目标、手边的器械和今天的空闲时间。</p>
+            <button type="button" class="score-cta" data-open-coach="${date}">请教练安排训练 ↗</button>
+          </div></div>`}
         </div>
+        <aside class="train-tools">
+          <h2>跟练准备</h2>
+          <button type="button" data-start-timer><span>打开计时器<small>选择方案或设置语音</small></span>${scoreView.arrow}</button>
+          <button type="button" data-open-coach="${date}">${scoreView.wave}<span>身刻教练<small>时间不够，还是想换个动作？</small></span>${scoreView.arrow}</button>
+          <h2>今天的记录</h2>
+          <button type="button" data-today-edit="status">身体状态 ${scoreView.arrow}</button>
+          <button type="button" data-today-edit="status" data-measure-key="weightKg">身体测量 ${scoreView.arrow}</button>
+          <button type="button" data-today-edit="training">${getWorkoutByDate(date) ? "查看今日记录" : "手动记录"} ${scoreView.arrow}</button>
+        </aside>
       </div>
-      <h2>训练方案</h2>
-      ${routines.length ? routines.map(({id, data}) => `<article>
-        <button type="button" data-start-routine="${escapeHtml(id)}"><b>${escapeHtml(data.title)}</b>
-          <span>${data.steps.length} 个动作　→</span></button>
-        ${moves.steps(data.steps)}
-      </article>`).join("") : `<p>还没有可计时的方案。可以先在动作库看示范，或请教练安排今天的训练。</p>
-        <button type="button" data-open-coach="${date}">和教练聊聊 ${uiIcon("arrow-right")}</button>`}
     </section>`;
   }
 
@@ -2112,7 +2283,7 @@
       <section class="timer-embed-page" aria-label="计时器">
         <div class="timer-toolbar">
           <button type="button" data-close-timer><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>返回方案</button>
-          <button type="button" data-timer-expand aria-pressed="${state.timerExpanded}">${state.timerExpanded ? "显示教练" : "展开计时器"}</button>
+          <button type="button" data-timer-expand aria-pressed="${state.coachOpen}">${state.coachOpen ? "收起教练" : "身刻教练 ↗"}</button>
         </div>
         <iframe
           data-timer-frame
@@ -2138,7 +2309,7 @@
       <aside class="date-drawer" role="dialog" aria-modal="true" aria-labelledby="date-drawer-title" tabindex="-1">
         <div class="drawer-head">
           <div>
-            <p class="drawer-kicker">${escapeHtml(getSelectedPanelTitle())}</p>
+            <p class="drawer-kicker">${escapeHtml(canEdit ? editorTitle : getSelectedPanelTitle())}</p>
             <h2 id="date-drawer-title">${escapeHtml(date)}</h2>
           </div>
           <div class="drawer-actions">
@@ -2147,13 +2318,11 @@
           </div>
         </div>
         <div class="drawer-body">
-          ${renderSelectedSummary()}
           ${canEdit ? `
             <section class="drawer-editor">
-              <h3>${editorTitle}</h3>
               ${renderEditor()}
             </section>
-          ` : renderReadOnlyNote()}
+          ` : renderSelectedSummary()}
         </div>
       </aside>
     `;
@@ -2181,10 +2350,6 @@
     return isPast ? "修正记录" : hasRecord ? "编辑今天" : "记录今天";
   }
 
-  function renderReadOnlyNote() {
-    return "";
-  }
-
   function canEditSelectedDate() {
     return state.editMode && state.selectedDate <= todayISO();
   }
@@ -2199,8 +2364,9 @@
   }
 
   function renderTypeIcon(type, className) {
-    const meta = TYPE_META[type] || TYPE_META.easyWalk;
-    return `<img class="${className}" src="${escapeHtml(meta.asset)}" alt="" aria-hidden="true">`;
+    const glyph = {strength:"squat", easyWalk:"walk", qualityWalk:"walk", indoorCardio:"march", recovery:"stretch"}[type];
+    return glyph ? `<span class="${className} type-mark" aria-hidden="true">${scoreView.art(glyph)}</span>` :
+      type === "rest" ? `<span class="${className} type-mark" aria-hidden="true">${uiIcon("moon")}</span>` : "";
   }
 
   function renderAdviceCard(date, kind) {
@@ -2386,6 +2552,31 @@
     `;
   }
 
+  function trainingFeelings(result, effort, disabled) {
+    const choices = ["轻松","合适","吃力"];
+    if (result && !choices.includes(result)) choices.push(result);
+    return `<fieldset class="training-feel" ${disabled ? "hidden disabled" : ""}>
+      <legend>练完感觉如何？<small>选填</small></legend>
+      <input type="hidden" name="subjectiveResult" value="${escapeHtml(result)}">
+      <div class="feel-options">${choices.map(value =>
+        `<button type="button" data-feel="${escapeHtml(value)}" aria-pressed="${value===result}">${escapeHtml(value)}</button>`
+      ).join("")}</div>
+      <label>体感强度 <small>1 到 10 分</small>
+        <input name="perceivedEffort" inputmode="numeric" type="number" min="1" max="10" step="1"
+          placeholder="选填" value="${escapeHtml(effort)}">
+      </label>
+    </fieldset>`;
+  }
+
+  function syncEffortControls(form) {
+    const group = form.querySelector(".training-feel");
+    if (!group) return;
+    group.hidden = group.disabled = form.elements.namedItem("type").value === "rest" ||
+      form.elements.namedItem("status").value === "skipped";
+    const selected = form.elements.namedItem("subjectiveResult").value;
+    group.querySelectorAll("[data-feel]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.feel === selected)));
+  }
+
   function renderEditor() {
     const record = getWorkoutByDate(state.selectedDate);
     const metric = getMetricByDate(state.selectedDate);
@@ -2425,7 +2616,11 @@
     const painWrist = draftValue(statusDraft, "painWrist", pain.wrist);
     const painOuterThigh = draftValue(statusDraft, "painOuterThigh", pain.outerThigh);
     const statusNotes = draftValue(statusDraft, "statusNotes", metric ? metric.notes : "");
-    const hasRecord = Boolean(record && (!trainingLogId || record.trainingLogId === trainingLogId || record.timerSessionId === timerSessionId));
+    const hasRecord = Boolean(record && (trainingLogId ? record.trainingLogId === trainingLogId :
+      !timerSessionId || record.timerSessionId === timerSessionId));
+    const fact = timerSessionId && !trainingLogId && findTimerSessionById(timerSessionId)?.data;
+    const effort = draftValue(trainingDraft, "perceivedEffort", hasRecord ? record.perceivedEffort ?? "" : "");
+    const feeling = draftValue(trainingDraft, "subjectiveResult", hasRecord ? record.subjectiveResult ?? "" : "");
     const visibleSections = getEditorSections();
 
     return `
@@ -2438,7 +2633,12 @@
           source: trainingSource,
           timerSessionJson
         })}
-        ${formSection("训练记录", "实际做了什么，只填已经发生的训练数据。", `
+        ${fact ? `<div class="training-fact">
+          <span>本次计时</span><strong>${escapeHtml(getTimerSessionTitle(fact))}</strong>
+          <b>${scoreView.duration(fact.actualSeconds)}</b>
+          <small>保留计时原值，修改分钟数可调整记录时长。</small>
+        </div>` : ""}
+        ${formSection(fact ? "核对训练记录" : "训练记录", fact ? "" : "只填已经发生的训练数据。", `
           <div class="form-grid">
             ${field("日期", `<input name="date" type="date" value="${escapeHtml(trainingDate)}">`)}
             ${field("训练类型", renderSelect("type", TYPE_META, type))}
@@ -2448,9 +2648,8 @@
             ${field("平均心率", `<input name="avgHeartRate" type="number" min="0" step="1" value="${escapeHtml(avgHeartRate)}">`)}
           </div>
         `)}
-        ${formSection("训练备注", "", `
-          ${field("备注", `<textarea name="trainingNotes">${escapeHtml(trainingNotes)}</textarea>`, true)}
-        `)}
+        ${trainingFeelings(feeling, effort, type==="rest" || status==="skipped")}
+        ${field("备注", `<textarea name="trainingNotes" rows="2" placeholder="哪里吃力，或者有什么想记下来的？">${escapeHtml(trainingNotes)}</textarea>`, true)}
         <div class="button-row form-actions">
           <button type="submit" class="primary">保存训练</button>
           ${hasRecord ? `<button type="button" class="danger" data-action="delete-date">删除当天</button>` : ""}
@@ -2836,6 +3035,37 @@
     };
   }
 
+  function renderDayFocus(date, entry) {
+    const today = todayISO(), now = date === today;
+    const day = parseIsoDate(date);
+    const label = (day.getMonth()+1)+"月"+day.getDate()+"日 周"+"日一二三四五六"[day.getDay()];
+    const actual = getWorkoutByDate(date);
+    const plan = actual ? null : getEffectivePlanForDate(date)?.data;
+    const routine = plan ? todayRoutine(date) : null;
+    const info = routine ? scoreView.describe(routine) : null;
+    const hint = entry && !actual && !plan;
+    const title = actual ? recordedTitle(actual) : getPlanItemDisplayTitle(plan || {}) || entry?.text;
+    const seconds = actual ? actual.durationSec : info ? info.seconds : plan?.estimatedMinutes * 60;
+    const week = weekSummary(date);
+    const show = info?.parts.find(part=>part.title==="主练") || info?.parts[0];
+    const art = show ? scoreView.pose(show) : entry ? renderTypeIcon(entry.type,"calendar-art") : "";
+    const status = actual ? getStatusLabel(actual.status,actual.type) : plan ? "已安排" : hint ? "建议" : "没有记录或安排";
+    return `<section class="day-focus" aria-label="所选日期">
+      <div class="progress-head"><h2>${label}</h2><button type="button" class="score-link" data-date="${date}">详情 ${scoreView.arrow}</button></div>
+      <div class="focus-info"><div><b>${escapeHtml(status)}</b><h3>${escapeHtml(title || "这天还空着")}</h3>
+        ${seconds>0 ? `<p>${!actual && !info?"约 ":""}${scoreView.duration(Math.round(seconds))}</p>`:""}</div>${art}</div>
+      <div class="focus-actions">
+        ${now && routine ? `<button type="button" class="score-cta" data-start-day>${scoreView.play}开始训练</button>
+          <button type="button" class="score-link" data-routine-peek="${escapeHtml(routine.id)}" data-scheduled>看动作 ${scoreView.arrow}</button>` :
+          `<button class="score-link" type="button" data-open-coach="${date}">${actual?"和教练复盘":plan?"找教练调整":"跟教练聊聊"} ↗</button>`}
+      </div>
+      ${date<=today ? `<button type="button" class="progress-row" data-date="${date}"><span>${actual?"查看当日记录":"记下实际情况"}
+      <small>${actual?"训练详情与身体测量":"训练、休息或没练"}</small></span>${scoreView.arrow}</button>` : ""}
+      <div class="focus-week"><div><small>${week.label}</small><strong>${week.count ? "训练 "+week.count+" 次"+(week.timed?" · "+scoreView.duration(week.seconds):"") : "这周暂无训练记录"}</strong></div>
+      <button type="button" class="score-link" data-tab="data">进展 ${scoreView.arrow}</button></div>
+    </section>`;
+  }
+
   function renderCalendar() {
     const [year, month] = state.visibleMonth.split("-").map(Number);
     const first = new Date(year, month - 1, 1);
@@ -2846,60 +3076,50 @@
     const cells = [];
 
     for (let i = 0; i < offset; i += 1) {
-      cells.push(`<button type="button" class="day-cell empty" aria-hidden="true" tabindex="-1" disabled></button>`);
+      cells.push(`<button type="button" class="ink-day empty" aria-hidden="true" tabindex="-1" disabled></button>`);
     }
 
     for (let day = 1; day <= daysInMonth; day += 1) {
       const date = `${year}-${pad(month)}-${pad(day)}`;
       const entry = entries.get(date);
-      const classes = ["day-cell"];
+      const classes = ["ink-day"];
       if (entry) classes.push(entry.className, `calendar-${entry.kind}`, entry.statusClass || "");
       if (date === todayISO()) classes.push("today");
       if (date === state.selectedDate) classes.push("selected");
-      const showIcon = entry && ["actual", "plan", "adjustment"].includes(entry.kind);
+      const selected = date === state.selectedDate;
       cells.push(`
-        <button type="button" class="${classes.join(" ")}" data-date="${date}" ${date === todayISO() ? 'aria-current="date"' : ""}
-          aria-label="${escapeHtml([date,entry?.marker,entry?.text].filter(Boolean).join("，"))}">
-          <span class="day-head">
-            <span class="day-date">
-              <span class="day-number">${day}</span>
-              ${date === todayISO() ? `<span class="today-badge">今天</span>` : ""}
-            </span>
-            ${entry ? `<span class="day-marker marker-${entry.kind}">${escapeHtml(entry.marker)}</span>` : ""}
-          </span>
-          ${entry ? `
-            <span class="day-content ${showIcon ? "" : "text-only"}">
-              ${showIcon ? renderTypeIcon(entry.type, "day-type-icon") : ""}
-              <span class="day-kind" data-short="${escapeHtml(entry.type === "indoorCardio" ? "有氧" : TYPE_META[entry.type]?.label || entry.text)}">${escapeHtml(entry.text)}</span>
-            </span>
-          ` : ""}
+        <button type="button" class="${classes.join(" ")}" data-date="${date}" aria-pressed="${selected}" ${date === todayISO() ? 'aria-current="date"' : ""}
+          aria-label="${escapeHtml([date,entry?.marker,entry?.text,selected && "查看详情"].filter(Boolean).join("，"))}">
+          <span>${day}</span>
+          ${entry ? `<small>${escapeHtml(entry.text)}</small>` : ""}
         </button>
       `);
     }
 
     const trailingDays = weekCount * 7 - offset - daysInMonth;
     for (let i = 0; i < trailingDays; i += 1) {
-      cells.push(`<button type="button" class="day-cell empty" aria-hidden="true" tabindex="-1" disabled></button>`);
+      cells.push(`<button type="button" class="ink-day empty" aria-hidden="true" tabindex="-1" disabled></button>`);
     }
 
+    const selected = state.selectedDate?.startsWith(state.visibleMonth) ? state.selectedDate : state.visibleMonth+"-01";
     return `
-      <div class="calendar-board">
-        <div class="calendar-tools">
-          <div class="month-switcher">
-            <button type="button" class="subtle" data-action="month-prev" aria-label="上个月">‹</button>
-            <div class="calendar-title">${year} 年 ${month} 月</div>
-            <button type="button" class="subtle" data-action="month-next" aria-label="下个月">›</button>
-          </div>
-          <div class="calendar-legend">
-            <span><i class="legend-dot legend-actual"></i>记录</span>
-            <span><i class="legend-dot legend-plan"></i>计划</span>
-            <span><i class="legend-dot legend-suggestion"></i>建议</span>
-          </div>
+      <div class="page-head">
+        <h1>${year} 年 ${month} 月</h1>
+        <div class="month-switcher">
+          <button type="button" data-action="month-prev" aria-label="上个月">‹</button>
+          <button type="button" data-action="month-current">今天</button>
+          <button type="button" data-action="month-next" aria-label="下个月">›</button>
         </div>
-        <div class="calendar-grid weeks-${weekCount}">
-          ${["一", "二", "三", "四", "五", "六", "日"].map((day) => `<div class="weekday">${day}</div>`).join("")}
-          ${cells.join("")}
+      </div>
+      <div class="calendar-spread">
+        <div class="ink-month">
+          <div class="ink-days" style="--weeks:${weekCount}">
+            ${["一", "二", "三", "四", "五", "六", "日"].map(d => `<b>${d}</b>`).join("")}
+            ${cells.join("")}
+          </div>
+          <div class="ink-legend"><span>已记录</span><b>有计划</b><span>建议</span><small>选中日期后再点一次查看详情</small></div>
         </div>
+        ${renderDayFocus(selected,entries.get(selected))}
       </div>
     `;
   }
@@ -3449,6 +3669,8 @@
       record.durationSec ? formatDuration(record.durationSec) : "",
       record.distanceKm ? `${formatNumber(record.distanceKm, 2)} km` : "",
       record.avgHeartRate ? `均心 ${record.avgHeartRate}` : "",
+      record.subjectiveResult || "",
+      record.perceivedEffort != null ? `体感强度 ${record.perceivedEffort}/10` : "",
       getPace(record) ? `配速 ${getPace(record)}` : ""
     ].filter(Boolean).join(" · ");
 
@@ -3624,13 +3846,17 @@
   }
 
   function bindNavigation(root) {
+    root.querySelectorAll("[data-chat-toggle]").forEach(button => button.addEventListener("click", () => {
+      if (state.coachOpen) coach.close();
+      else coach.openConversation();
+    }));
     root.querySelectorAll("[data-tab]").forEach((button) => {
       button.addEventListener("click", () => {
         if (!["plan","timer"].includes(button.dataset.tab) && !canLeaveTimer()) return;
-        state.coachDetails = false;
-        if (button.dataset.tab !== "plan") state.timerExpanded = false;
-        state.coachFocus = button.dataset.tab === "plan" && !!app.querySelector("[data-timer-frame]");
-        if (!state.coachFocus) state.activeTab = button.dataset.tab;
+        state.coachDetails = button.dataset.tab === "plan";
+        state.coachOpen = button.dataset.tab === "plan";
+        state.coachFocus = false;
+        if (!state.coachOpen || !app.querySelector("[data-timer-frame]")) state.activeTab = button.dataset.tab;
         if (state.activeTab === "data") state.dataView = "summary";
         if (button.dataset.tab === "timer" && !app.querySelector("[data-timer-frame]")) state.timerFrameUrl = "";
         if (state.activeTab === "settings" && !SETTINGS_SECTION_META[state.settingsSection]) state.settingsSection = "cloud";
@@ -3640,7 +3866,7 @@
         state.message = "";
         if (["today", "calendar", "records", "data"].includes(state.activeTab)) schedulePassiveCloudRefresh(200);
         render();
-        const target = button.dataset.tab === "plan" ? ".coach-panel" : "#main-content";
+        const target = "#main-content";
         app.querySelector(target)?.focus({ preventScroll: true });
         window.scrollTo?.(0, 0);
       });
@@ -3649,6 +3875,31 @@
 
   function bindEvents() {
     coach?.bind();
+    app.querySelectorAll("[data-prev-week]").forEach(button=>button.addEventListener("click",()=>{
+      state.previousWeek = button.dataset.prevWeek === "true";
+      state.weekRecords = false;
+      render();
+      app.querySelector('[data-prev-week][aria-pressed=true]')?.focus({preventScroll:true});
+    }));
+    app.querySelector("[data-week-records]")?.addEventListener("click",()=>{
+      state.weekRecords = !state.weekRecords;
+      render();
+      app.querySelector("[data-week-records]")?.focus({preventScroll:true});
+    });
+    app.querySelectorAll("[data-trend]").forEach(b=>b.addEventListener("click",()=>{
+      const target = app.querySelector("#measure-title");
+      target?.focus({preventScroll:true});
+      target?.scrollIntoView({block:"start"});
+    }));
+    app.querySelector("[data-add-progress]")?.addEventListener("click",()=>{
+      state.activeTab = "plan";
+      state.coachDetails = state.coachOpen = true;
+      render();
+      const editor = app.querySelector('.plan-page [data-record-note="milestone"]');
+      if (!editor) return;
+      editor.closest("details").open = true;
+      editor.querySelector("textarea").focus();
+    });
     app.querySelectorAll("[data-today-metric]").forEach(button => button.addEventListener("click", () => {
       state.todayMetric = button.dataset.todayMetric;
       render();
@@ -3686,26 +3937,47 @@
       syncForm.addEventListener("submit", handleSyncConfigSubmit);
     }
 
+    app.querySelectorAll("[data-scene]").forEach(button => button.addEventListener("click", () => {
+      state.scene = button.dataset.scene;
+      render();
+      app.querySelector('[data-scene="'+state.scene+'"]')?.focus({preventScroll:true});
+    }));
+    app.querySelectorAll("[data-routine-peek]").forEach(button => button.addEventListener("click", () => {
+      const id = button.dataset.routinePeek, date = todayISO();
+      const selected = findSharedRecord("routine_templates", id);
+      if (!selected || !canExecuteCachedRoutine(id)) return;
+      const scheduled = button.hasAttribute("data-scheduled");
+      const signature = () => JSON.stringify([findSharedRecord("routine_templates", id)?.data,
+        scheduled && getEffectivePlanForDate(todayISO())?.data]);
+      const before = signature();
+      scoreView.preview(selected.data, button, () => {
+        if (date !== todayISO() || before !== signature() || !canExecuteCachedRoutine(id) ||
+            scheduled && todayRoutine(date)?.id !== id) {
+          state.message = "安排已变动，请重新查看方案。";
+          render();
+          return;
+        }
+        openTimerUrl(scheduled ? getEffectivePlanForDate(date).data : {routineId:id});
+      }, () => coach.open(date,id));
+    }));
     app.querySelector("[data-start-day]")?.addEventListener("click", () => {
       const plan = getEffectivePlanForDate(todayISO())?.data;
       if (plan?.routineId && !getWorkoutByDate(todayISO())) openTimerUrl(plan);
     });
     app.querySelector("[data-start-timer]")?.addEventListener("click", () => openTimerUrl({}));
-    app.querySelectorAll("[data-start-routine]").forEach(button => button.addEventListener("click", () =>
-      openTimerUrl({ routineId: button.dataset.startRoutine })));
 
     const timerFrame = app.querySelector("[data-timer-frame]");
     if (timerFrame) {
       app.querySelector("[data-close-timer]")?.addEventListener("click", () => {
         if (!canLeaveTimer()) return;
         state.timerFrameUrl = "";
-        state.timerExpanded = false;
+        state.coachOpen = false;
         state.coachFocus = false;
         render();
       });
       app.querySelector("[data-timer-expand]")?.addEventListener("click", () => {
-        state.timerExpanded = !state.timerExpanded;
-        render();
+        if (state.coachOpen) coach.close();
+        else coach.openConversation();
       });
       const sendConfig = () => sendTimerConfigToFrame(timerFrame);
       timerFrame.addEventListener("load", sendConfig);
@@ -3759,8 +4031,12 @@
     });
 
     app.querySelectorAll("[data-date]").forEach((button) => {
-      button.addEventListener("click", () => openDateDrawer(button.dataset.date));
-      if (button.classList.contains("day-cell")) button.addEventListener("keydown", (event) => handleCalendarKeydown(event, button.dataset.date));
+      button.addEventListener("click", () => {
+        if (button.classList.contains("ink-day") && button.dataset.date !== state.selectedDate) {
+          focusCalendarDate(button.dataset.date);
+        } else openDateDrawer(button.dataset.date);
+      });
+      if (button.classList.contains("ink-day")) button.addEventListener("keydown", (event) => handleCalendarKeydown(event, button.dataset.date));
     });
 
     const calendarArea = app.querySelector("[data-calendar-area]");
@@ -3803,7 +4079,14 @@
         statusSelect.dataset.statusType = typeSelect.value;
         typeSelect.addEventListener("change", () => {
           updateStatusOptions(statusSelect, typeSelect.value, statusSelect.value, statusSelect.dataset.statusType);
+          syncEffortControls(trainingForm);
         });
+        statusSelect.addEventListener("change", () => syncEffortControls(trainingForm));
+        trainingForm.querySelectorAll("[data-feel]").forEach(button => button.addEventListener("click", () => {
+          const value = trainingForm.elements.namedItem("subjectiveResult");
+          value.value = value.value === button.dataset.feel ? "" : button.dataset.feel;
+          syncEffortControls(trainingForm);
+        }));
       }
     }
 
@@ -3817,6 +4100,7 @@
     }
 
     bindAction("month-prev", () => shiftMonth(-1));
+    bindAction("month-current", () => focusCalendarDate(todayISO()));
     bindAction("month-next", () => shiftMonth(1));
     bindAction("close-detail", closeDetail);
     bindAction("enable-edit", enableSelectedEdit);
@@ -4973,6 +5257,10 @@
     const workoutType = TYPE_META[String(data.get("type"))] ? String(data.get("type")) : "easyWalk";
     const workoutStatus = getStatusForType(workoutType, String(data.get("status")));
     const isRest = workoutType === "rest";
+    const trained = !isRest && workoutStatus !== "skipped";
+    const effort = trained ? toNullableNumber(data.get("perceivedEffort")) : null;
+    const feeling = trained ? String(data.get("subjectiveResult") || "").trim() : "";
+    if (effort !== null && (!Number.isInteger(effort) || effort < 1 || effort > 10)) throw new Error("体感强度请填 1 到 10 的整数，或留空。");
     const timerSessionIds = collectTimerSessionIds(
       data.get("timerSessionIds") || previousTrainingDraft.timerSessionIds,
       requestedTimerSessionId,
@@ -4994,6 +5282,8 @@
       durationSec: isRest || durationMin === null ? null : Math.round(durationMin * 60),
       distanceKm: isRest ? null : toNullableNumber(data.get("distanceKm")),
       avgHeartRate: isRest ? null : toNullableNumber(data.get("avgHeartRate")),
+      perceivedEffort: effort,
+      subjectiveResult: feeling,
       fatigue: existing ? existing.fatigue : null,
       pain: existing ? existing.pain : legacyPain(null),
       notes: String(data.get("trainingNotes") || "").trim(),
@@ -5031,6 +5321,13 @@
       if (workoutStatus !== existing.status || workoutType !== existing.type) edited.status = toSharedCompletionStatus(workoutStatus, edited.type);
       applyNumericFormValue(edited, "durationSec", data.get("durationMin"), existing.durationSec == null ? "" : Math.round(existing.durationSec / 60), value => Math.round(value * 60));
       applyNumericFormValue(edited, "distanceKm", data.get("distanceKm"), existing.distanceKm ?? "");
+      if (trained) {
+        applyNumericFormValue(edited, "perceivedEffort", data.get("perceivedEffort"), existing.perceivedEffort ?? "");
+        if (data.get("subjectiveResult") != null && feeling !== (existing.subjectiveResult ?? "")) {
+          if (feeling) edited.subjectiveResult = feeling;
+          else delete edited.subjectiveResult;
+        }
+      }
       const heartField = original.contractVersion === "2.0" || "averageHeartRate" in edited ? "averageHeartRate" : "avgHeartRate";
       applyNumericFormValue(edited, heartField, data.get("avgHeartRate"), existing.avgHeartRate ?? "");
       if (heartField === "averageHeartRate" && "avgHeartRate" in edited && data.get("avgHeartRate") !== null && String(data.get("avgHeartRate")) !== String(existing.avgHeartRate ?? "")) {
@@ -5161,7 +5458,7 @@
       training: workoutToEditorTrainingDraft(workout),
       status: {}
     };
-    state.message = "已带入计时器数据，请补完心率、距离或备注后保存训练";
+    state.message = "";
     render();
   }
 
@@ -5257,6 +5554,7 @@
       return;
     }
     state.timerFrameUrl = buildTimerUrl(planItem);
+    state.coachOpen = state.coachFocus = state.coachDetails = false;
     state.activeTab = "timer";
     state.detailOpen = false;
     state.editMode = false;
@@ -5340,6 +5638,7 @@
     const [year, month] = state.visibleMonth.split("-").map(Number);
     const next = new Date(year, month - 1 + delta, 1);
     state.visibleMonth = `${next.getFullYear()}-${pad(next.getMonth() + 1)}`;
+    state.selectedDate = state.visibleMonth === todayISO().slice(0,7) ? todayISO() : state.visibleMonth + "-01";
     render();
   }
 

@@ -2,7 +2,7 @@
 
 const BASE_URL = new URL("./", self.location.href);
 const CACHE_PREFIX = `shenke-static:${encodeURIComponent(BASE_URL.pathname)}:`;
-const CACHE_NAME = `${CACHE_PREFIX}2026-12-29-u19`;
+const CACHE_NAME = `${CACHE_PREFIX}2026-12-30-u22-1`;
 const STATIC_PATHS = [
   "./", "./index.html", "./src/styles.css?v=20260713-2",
   "./src/recommendation-engine.js?v=20261106-w2",
@@ -10,13 +10,17 @@ const STATIC_PATHS = [
   "./src/snapshot-storage.js?v=20260713-1",
   "./src/sync-profile-core.js?v=20261229-u19",
   "./assets/motion/renderer.js?v=20261227-u4",
+  "./assets/motion/ink.js?v=20261229-u22",
+  "./src/session-view.js?v=20261229-u22",
+  "./assets/fonts/inter-latin.woff2", "./assets/fonts/Inter-OFL.txt",
+  ...["march","squat","stretch","plank","wallpush","walk"].map(name => `./assets/motion/art/${name}.png`),
   "./assets/motion/catalog.json?v=20261227-u10",
-  "./src/movements.js?v=20261228-u18",
-  "./src/movements.css?v=20261228-u18",
-  "./src/coach.css?v=20261227-u12",
-  "./src/coach.js?v=20261227-u14",
-  "./src/app.js?v=20261229-u19",
-  "./src/desktop-theme.css?v=20261229-u19",
+  "./src/movements.js?v=20261229-u22",
+  "./src/movements.css?v=20261229-u22",
+  "./src/coach.css?v=20261229-u22",
+  "./src/coach.js?v=20261229-u22",
+  "./src/app.js?v=20261229-u22",
+  "./src/desktop-theme.css?v=20261229-u22",
   "./assets/coach/deepseek.svg", "./assets/coach/openai.svg", "./assets/coach/LICENSE.txt",
   ...["home", "calendar", "activity", "clipboard", "bar-chart-2", "settings", "sunrise", "sliders", "layers", "moon", "zap", "battery", "check-circle", "edit-2", "arrow-right", "clock", "smartphone", "refresh-cw", "list", "info"].map(name => `./assets/icons/feather/${name}.svg`),
   "./brand-assets/shinke-logo-horizontal-dark.png",
@@ -28,11 +32,14 @@ const STATIC_PATHS = [
 ];
 const STATIC_URLS = new Set(STATIC_PATHS.map(relative => new URL(relative, BASE_URL).href));
 const INDEX_URL = new URL("./index.html", BASE_URL).href;
-const DIRECT_ENTRIES = new Set(["./?v=rc8", "./?v=u19"].map(path => new URL(path, BASE_URL).href));
-const PREDECESSORS = new Set(["2026-12-12-u2", "2026-12-28-u18", "2026-12-29-u18-refresh"].map(version => CACHE_PREFIX + version));
-// Only these public URLs differ for still-open RC6/RC8 documents. Never carry
+const DIRECT_ENTRIES = new Set(["./?v=rc8", "./?v=u19", "./?v=u22"].map(path => new URL(path, BASE_URL).href));
+const PREDECESSORS = new Set(["2026-12-12-u2", "2026-12-28-u18", "2026-12-29-u18-refresh", "2026-12-29-u19", "2026-12-29-u22", "2026-12-30-u22"].map(version => CACHE_PREFIX + version));
+// Keep script and stylesheet revisions for still-open RC6/RC8/U19 documents. Never carry
 // forward old HTML, arbitrary requests or data from the independent timer.
 const LEGACY_ASSETS = new Set([
+  "./src/app.js?v=20261229-u19", "./src/desktop-theme.css?v=20261229-u19",
+  "./src/movements.js?v=20261228-u18", "./src/movements.css?v=20261228-u18",
+  "./src/coach.css?v=20261227-u12", "./src/coach.js?v=20261227-u14",
   "./src/app.js?v=20261228-u18", "./src/desktop-theme.css?v=20261228-u18",
   "./src/sync-profile-core.js?v=20261212-coach",
   "./src/coach.css?v=20261212-u2", "./src/coach.js?v=20261212-u2",

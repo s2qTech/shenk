@@ -34,7 +34,7 @@ function loadWebApp(options = {}) {
     setTimeout, clearTimeout, TextEncoder, ...(options.Date ? { Date: options.Date } : {}),
     fetch: (...args) => options.fetch(...args),
   });
-  for (const name of ["sync-profile-core.js", "snapshot-storage.js", "entity-store.js", "movements.js", "coach.js", "app.js"]) {
+  for (const name of ["sync-profile-core.js", "snapshot-storage.js", "entity-store.js", "session-view.js", "movements.js", "coach.js", "app.js"]) {
     let source = fs.readFileSync(path.join(root, "src", name), "utf8");
     if (name === "app.js") source = source.replace(/\}\)\(\);\s*$/, `
       globalThis.api = { state, coach, EntityStore, initializeEntityStore, saveSnapshot,

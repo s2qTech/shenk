@@ -106,6 +106,7 @@ import kotlinx.coroutines.launch
 fun CalendarScreen(
     repository: CalendarRecordRepository,
     onReady: () -> Unit = {},
+    onTraining: (TodayGuidance) -> Unit = {},
 ) {
     val today = rememberCurrentDate()
     val rangeStart = remember(today) { today.minusMonths(6).withDayOfMonth(1) }
@@ -115,6 +116,7 @@ fun CalendarScreen(
         repository.observeRange(rangeStart, rangeEnd)
     }.collectAsState(initial = emptyList()).value
     var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
+    var showAgenda by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<TrainingLog?>(null) }
     var creating by remember { mutableStateOf(false) }
     var reviewing by remember { mutableStateOf(false) }
@@ -145,12 +147,8 @@ fun CalendarScreen(
         ChronoUnit.WEEKS.between(thisWeek, visibleWeek).toInt()
     }
 
-    LaunchedEffect(days.size, today) {
-        if (days.isNotEmpty()) {
-            val todayIndex = days.indexOfFirst { it.date == today }.coerceAtLeast(0)
-            listState.scrollToItem((todayIndex - 2).coerceAtLeast(0))
-            onReady()
-        }
+    LaunchedEffect(days.isNotEmpty(), today) {
+        if (days.isNotEmpty()) onReady()
     }
 
     Scaffold(
@@ -164,8 +162,22 @@ fun CalendarScreen(
                 .navigationBarsPadding()
                 .testTag("calendar-screen"),
         ) {
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                CalendarHeader(month = visibleMonth)
+            if (!showAgenda) {
+                InkCalendar(
+                    days = days, today = today,
+                    onAgenda = { date ->
+                        showAgenda = true
+                        scope.launch { listState.scrollToItem(days.indexOfFirst { it.date == date }.coerceAtLeast(0)) }
+                    },
+                    onDetails = { selectedDate = it },
+                    onRecord = { selectedDate = it; creating = true },
+                    onCoach = { selectedDate = it; coaching = true },
+                    onTraining = onTraining,
+                )
+                return@Box
+            }
+            Column(Modifier.fillMaxSize()) {
+                InkCalendarHeader(visibleMonth, onToggle = { showAgenda = false })
                 if (days.isEmpty()) return@Column
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().testTag("calendar-agenda"),
@@ -350,13 +362,6 @@ fun CalendarScreen(
     }
 }
 
-@Composable
-private fun CalendarHeader(
-    month: YearMonth,
-) {
-    SpaceHeading("日历", "${month.year}年${month.monthValue}月",
-        Modifier.padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 14.dp))
-}
 
 @Composable
 private fun WeekDistanceHud(distance: Int) {
@@ -752,9 +757,9 @@ private fun GuidanceSummary(
     onEdit: (() -> Unit)? = null,
 ) {
     val label = when (guidance.source) {
-        GuidanceSource.ACTUAL -> "实际完成"
+        GuidanceSource.ACTUAL -> "实际记录"
         GuidanceSource.FORMAL_PLAN -> "正式计划"
-        GuidanceSource.LOCAL_SUGGESTION -> "兜底建议"
+        GuidanceSource.LOCAL_SUGGESTION -> "建议"
     }
     Row(
         modifier = Modifier.fillMaxWidth(),

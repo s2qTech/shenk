@@ -170,6 +170,7 @@ test("RC6 and an already waiting RC8 can hand over without closing other pages",
 test("only a verified predecessor can be replaced early", async () => {
   for (const [names, expected] of [
     [[], false], [["unknown"], false], [["2026-12-28-u18"], true], [["2026-12-12-u2"], true],
+    [["2026-12-29-u22"], true], [["2026-12-30-u22"], true], [["unknown", "2026-12-29-u22"], false],
     [["unknown", "2026-12-28-u18"], false]
   ]) {
     const sw = upgrade();
@@ -191,7 +192,7 @@ test("the RC8 refresh upgrades without replacing the timer cache or serving stal
   await sw.lifecycle("activate");
   const before = sw.network();
   const direct = { mode: "navigate", method: "GET", headers: new Headers(), url: sw.base + "?v=u19" };
-  assert.match(await (await sw.request(direct)).text(), /src\/app\.js\?v=20261229-u19/);
+  assert.match(await (await sw.request(direct)).text(), /src\/app\.js\?v=20261229-u22/);
   assert.equal(await (await sw.request(new Request(sw.base + "src/app.js?v=20261228-u18"))).text(), "previous app");
   for (const path of ["timer/", "timer/?routineId=example", "timer/sw.js", "timer/timer.css", "timer/timer-voice/test.mp3"]) {
     assert.equal(sw.request({ ...direct, url: sw.base + path }), undefined);
@@ -205,8 +206,25 @@ test("the ECS timer exposes only the independent static bundle", () => {
   const routes = [...conf.matchAll(/location ~ (\^\/timer\/\S+) \{/g)].map(([, route]) => new RegExp(route));
   assert.match(conf, /location = \/timer \{ return 308 \/timer\/\$is_args\$args;/);
   const visible = name => routes.some(re => re.test("/timer/" + name));
-  for (const name of ["", "index.html","sw.js","timer.css","timer-icon.svg","manifest.webmanifest","timer-voice/guide_wallpush.mp3","renderer.js","timer-execution-core.js","timer-session-core.js","timer-preview-core.js","timer-motion.js","timer-guidance.js","voice-pack.js"]) assert(visible(name), name);
+  for (const name of ["", "index.html","sw.js","timer.css","timer-icon.svg","manifest.webmanifest","timer-voice/guide_wallpush.mp3","renderer.js","ink.js","inter-latin.woff2","Inter-OFL.txt","timer-execution-core.js","timer-session-core.js","timer-preview-core.js","timer-motion.js","timer-guidance.js","voice-pack.js"]) assert(visible(name), name);
   for (const name of [".git/HEAD", "AGENTS.md","tests/runner.js","contracts/v1/contract.schema.json","secret.js","timer-voice/config.js","timer-voice/../main.mp3"]) assert(!visible(name), name);
+});
+
+test("U19 upgrades all U22 entry points together and keeps the old document's exact JS", async () => {
+  const sw = upgrade();
+  const old = await sw.caches.open(sw.CACHE_PREFIX + "2026-12-29-u19");
+  const script = sw.base + "src/app.js?v=20261229-u19";
+  await old.put(script, new Response("U19 document script"));
+  await sw.lifecycle("install");
+  assert(sw.skipped());
+  await sw.lifecycle("activate");
+  for (const v of ["rc8", "u19", "u22"]) {
+    const direct = { mode: "navigate", method: "GET", headers: new Headers(), url: sw.base + "?v=" + v };
+    const html = await (await sw.request(direct)).text();
+    assert.match(html, /motion\/ink\.js\?v=20261229-u22/);
+    assert.match(html, /session-view\.js\?v=20261229-u22/);
+  }
+  assert.equal(await (await sw.request(new Request(script))).text(), "U19 document script");
 });
 
 test("failed or mixed upgrades preserve the old offline page and never take over", async () => {

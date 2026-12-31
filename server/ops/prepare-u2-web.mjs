@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 
 const root = fs.realpathSync(path.resolve(import.meta.dirname, "../.."));
 const origin = "https://web.shenk.top";
-const asset = /^(assets\/motion\/(?:renderer\.js|catalog\.json)|assets\/coach\/(?:(?:deepseek|openai)\.svg|LICENSE\.txt)|index\.html|src\/[a-z0-9-]+\.(js|css)|assets\/icons\/feather\/[a-z0-9-]+\.svg|(?:assets\/(?:app|sports|illustrations)|brand-assets)\/[a-z0-9-]+\.png)$/;
+const asset = /^(assets\/motion\/(?:renderer\.js|ink\.js|catalog\.json|art\/(?:march|squat|stretch|walk|wallpush|plank)\.png)|assets\/fonts\/(?:inter-latin\.woff2|Inter-OFL\.txt)|assets\/coach\/(?:(?:deepseek|openai)\.svg|LICENSE\.txt)|index\.html|src\/[a-z0-9-]+\.(js|css)|assets\/icons\/feather\/[a-z0-9-]+\.svg|(?:assets\/(?:app|sports|illustrations)|brand-assets)\/[a-z0-9-]+\.png)$/;
 
 export function webManifest() {
   const source = fs.readFileSync(path.join(root, "sw.js"), "utf8");

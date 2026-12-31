@@ -16,7 +16,7 @@ object MovementLibrary {
     private fun resource(path: String) =
         requireNotNull(javaClass.getResourceAsStream("/motion/$path")).bufferedReader().use { it.readText() }
 
-    val renderer by lazy { resource("renderer.js") }
+    val renderer by lazy { resource("renderer.js") + "\n" + resource("ink.js") }
     val all by lazy { Json.decodeFromString<List<Movement>>(resource("catalog.json")) }
     val byId by lazy { all.associateBy { it.id } }
 

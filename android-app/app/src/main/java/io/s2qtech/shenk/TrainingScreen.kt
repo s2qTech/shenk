@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
@@ -350,7 +351,7 @@ internal fun RoutineLibraryScreen(
     onDeleteRoutine: (RoutineTemplate) -> Unit,
     onReturnToToday: () -> Unit,
 ) {
-    val scenes = RoutineScene.entries
+    val scenes = remember { listOf<RoutineScene?>(null) + RoutineScene.entries }
     val app = LocalContext.current.applicationContext as ShenkApplication
     val date = rememberCurrentDate()
     val today by remember(app, date) { app.todayRepository.observe(date) }.collectAsState(initial = null)
@@ -363,20 +364,13 @@ internal fun RoutineLibraryScreen(
     }
     val scope = rememberCoroutineScope()
     val scenePager = rememberPagerState(
-        initialPage = (preferredScene ?: RoutineScene.HOME).ordinal,
+        initialPage = scenes.indexOf(preferredScene).coerceAtLeast(0),
         pageCount = { scenes.size },
     )
     var routinePendingDelete by remember { mutableStateOf<RoutineTemplate?>(null) }
 
     LaunchedEffect(preferredScene) {
-        preferredScene?.let { scenePager.scrollToPage(it.ordinal) }
-    }
-    LaunchedEffect(library.routines) {
-        val visibleScene = scenes[scenePager.currentPage]
-        if (library.byScene[visibleScene].isNullOrEmpty()) {
-            scenes.firstOrNull { library.byScene[it].orEmpty().isNotEmpty() }
-                ?.let { scenePager.scrollToPage(it.ordinal) }
-        }
+        preferredScene?.let { scenePager.scrollToPage(scenes.indexOf(it)) }
     }
 
     Scaffold(
@@ -403,7 +397,7 @@ internal fun RoutineLibraryScreen(
                         pressed = change.pressed
                     }
                     if (
-                        startPage == RoutineScene.HOME.ordinal &&
+                            startPage in 0..scenes.indexOf(RoutineScene.HOME) &&
                         horizontal > returnThreshold &&
                         abs(horizontal) > abs(vertical) * 1.2f
                     ) {
@@ -427,11 +421,10 @@ internal fun RoutineLibraryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 4.dp),
+                    .padding(start = 20.dp, top = 14.dp, end = 16.dp, bottom = 5.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { SpaceHeading("训练", "选择今天的训练方案") }
+                    Text("训练", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Black)
                     MovementBrowser()
                 }
             }
@@ -451,6 +444,7 @@ internal fun RoutineLibraryScreen(
                 pagerState = scenePager,
                 scenes = scenes,
                 library = library,
+                todayPlanId = today?.guidance?.takeIf { it.source == GuidanceSource.FORMAL_PLAN }?.routineId,
                 pending = pending,
                 notice = notice,
                 onSelect = onSelect,
@@ -487,7 +481,8 @@ internal fun RoutineLibraryScreen(
 @Composable
 private fun TrainingScenePager(
     pagerState: PagerState,
-    scenes: List<RoutineScene>,
+    scenes: List<RoutineScene?>,
+    todayPlanId: String?,
     library: RoutineLibrary,
     pending: List<PendingTimerCompletion>,
     notice: String?,
@@ -506,12 +501,15 @@ private fun TrainingScenePager(
         modifier = modifier
             .fillMaxWidth()
             .testTag("training-scene-pager"),
-        beyondViewportPageCount = 1,
     ) { page ->
         val scene = scenes[page]
         RoutineScenePage(
             scene = scene,
-            routines = library.byScene[scene].orEmpty(),
+            routines = remember(library, scene, todayPlanId) {
+                val routines = scene?.let { library.byScene[it].orEmpty() } ?: library.routines
+                routines.sortedByDescending { it.id == todayPlanId }
+            },
+            todayPlanId = todayPlanId,
             pending = pending,
             notice = notice,
             rejectedCount = library.rejectedCount,
@@ -525,7 +523,8 @@ private fun TrainingScenePager(
 
 @Composable
 private fun RoutineScenePage(
-    scene: RoutineScene,
+    scene: RoutineScene?,
+    todayPlanId: String?,
     routines: List<RoutineTemplate>,
     pending: List<PendingTimerCompletion>,
     notice: String?,
@@ -536,15 +535,14 @@ private fun RoutineScenePage(
     onDelete: (RoutineTemplate) -> Unit,
 ) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("training-scene-${scene.name.lowercase()}"),
-        contentPadding = PaddingValues(start = 20.dp, top = 12.dp, end = 20.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().testTag("training-scene-${scene?.name?.lowercase() ?: "all"}"),
+        contentPadding = PaddingValues(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 18.dp),
     ) {
         if (pending.isNotEmpty()) {
             item {
                 Text("待补训练记录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
-            items(pending.take(3), key = { "${scene.name}-${it.session.id}" }) { item ->
+            items(pending.take(3), key = { "${scene?.name}-${it.session.id}" }) { item ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -586,10 +584,11 @@ private fun RoutineScenePage(
                 TrainingCoachStart(scene)
             }
         } else {
-            items(routines, key = RoutineTemplate::id) { routine ->
+            itemsIndexed(routines, key = { _, item -> item.id }) { index, routine ->
                 RoutineListCard(
                     routine = routine,
-                    expandedSeconds = remember(routine) { expandRoutine(routine).sumOf { it.seconds } },
+                    number = index + 1,
+                    scheduled = routine.id == todayPlanId,
                     onSelect = { onSelect(routine) },
                     onDelete = { onDelete(routine) },
                 )
@@ -612,11 +611,16 @@ private fun RoutineScenePage(
 @Composable
 private fun RoutineListCard(
     routine: RoutineTemplate,
-    expandedSeconds: Int,
+    number: Int,
+    scheduled: Boolean,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Surface(
+    val phases = remember(routine) { routine.inkPhases() }
+    val main = phases.firstOrNull { it.title == "主练" } ?: phases.firstOrNull()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 88.dp)
@@ -634,80 +638,47 @@ private fun RoutineListCard(
                     },
                 )
             }
-            .testTag("routine-${routine.id}"),
-        color = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.medium,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            .testTag("routine-${routine.id}")
+            .padding(vertical = 12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 13.dp, end = 8.dp, bottom = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            JournalIcon(Icons.Rounded.PlayArrow)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(routine.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("${routine.role.previewLabel} · ${formatDuration(expandedSeconds)} · ${routine.steps.size} 个动作",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-            }
-            Icon(
-                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = "打开${routine.title}",
-                tint = MaterialTheme.colorScheme.primary,
-            )
+        InkMark(main?.symbol, Modifier.size(46.dp), number)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(routine.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("${routine.scene.displayName} · ${phases.scopeLabel()} · ${inkDuration(phases.sumOf { it.seconds })}",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (scheduled) Text("今天练", Modifier.padding(horizontal = 7.dp),
+            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.secondary)
     }
 }
 
 @Composable
 private fun TrainingSceneDock(
     pagerState: PagerState,
-    scenes: List<RoutineScene>,
+    scenes: List<RoutineScene?>,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(25.dp),
-        tonalElevation = 1.dp,
-        shadowElevation = 5.dp,
-    ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
-            val tabWidth = maxWidth / scenes.size
-            val indicatorPosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                .coerceIn(0f, (scenes.size - 1).toFloat())
-            Box(
-                modifier = Modifier
-                    .offset(x = tabWidth * indicatorPosition)
-                    .fillMaxWidth(1f / scenes.size)
-                    .height(52.dp)
-                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(20.dp)),
-            )
-            Row(Modifier.fillMaxWidth()) {
-                scenes.forEachIndexed { index, scene ->
-                    val activeAmount = (1f - abs(indicatorPosition - index)).coerceIn(0f, 1f)
-                    val labelColor = lerp(
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                        MaterialTheme.colorScheme.onPrimary,
-                        activeAmount,
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .clickable(role = Role.Tab) { onSelect(index) }
-                            .semantics {
-                                role = Role.Tab
-                                selected = pagerState.currentPage == index
-                            }
-                            .testTag("scene-${scene.name.lowercase()}"),
-                    ) {
-                        Text(scene.displayName, color = labelColor, fontWeight = FontWeight.Medium)
+    Column(modifier.fillMaxWidth().navigationBarsPadding()) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            scenes.forEachIndexed { index, scene ->
+                val active = pagerState.currentPage == index
+                Surface(onClick = { onSelect(index) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    .testTag("scene-${scene?.name?.lowercase() ?: "all"}")
+                    .semantics { selected = active; role = Role.Tab },
+                    color = if (active) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.background,
+                    shape = RoundedCornerShape(50),
+                    border = if (active) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                    Box(Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text(scene?.displayName ?: "全部", fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (active) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onBackground)
                     }
                 }
             }
@@ -728,8 +699,6 @@ private fun RoutinePreviewScreen(
             Surface(
                 color = MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
                 tonalElevation = 0.dp,
-                shadowElevation = 3.dp,
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             ) {
                 Row(
                     modifier = Modifier
@@ -739,30 +708,13 @@ private fun RoutinePreviewScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 56.dp)
-                            .testTag("timer-preview-back"),
-                        shape = RoundedCornerShape(19.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("返回方案", fontWeight = FontWeight.SemiBold)
-                    }
-                    Button(
-                        onClick = onStart,
-                        modifier = Modifier
-                            .weight(1.35f)
-                            .heightIn(min = 56.dp)
-                            .testTag("timer-start"),
-                        shape = RoundedCornerShape(19.dp),
-                    ) {
-                        Text("开始训练", fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.width(7.dp))
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
-                    }
+                TextButton(onClick = onBack,
+                    modifier = Modifier.weight(1f).heightIn(min = 54.dp).testTag("timer-preview-back")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("返回方案", fontWeight = FontWeight.SemiBold)
+                }
+                InkButton("开始训练", onStart, Modifier.weight(1.6f).testTag("timer-start"), play = true)
                 }
             }
         },
@@ -779,10 +731,10 @@ private fun RoutinePreviewScreen(
                     style = MaterialTheme.typography.labelLarge,
                 )
                 Spacer(Modifier.height(4.dp))
-                Text(routine.title, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
+                Text(routine.title, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Black)
                 Spacer(Modifier.height(7.dp))
                 Text(
-                    "${formatDuration(snapshot.totalPlannedSeconds)} · ${snapshot.logicalActionCount} 个动作",
+                    "${inkDuration(snapshot.totalPlannedSeconds)} · ${snapshot.logicalActionCount} 个环节",
                     color = MaterialTheme.colorScheme.secondary,
                     style = MaterialTheme.typography.bodyLarge,
                 )
@@ -865,19 +817,18 @@ private fun ExercisePreviewCard(step: RoutineStep, routine: RoutineTemplate) {
     var expanded by remember(step.stepId) { mutableStateOf(false) }
     val lesson = remember(step) { io.s2qtech.shenk.model.MovementLibrary.step(step.raw) }
     val runtime = remember(step, routine) { expandRoutine(routine).filter { it.sourceStepId == step.stepId } }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Surface(
         modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)),
+        color = MaterialTheme.colorScheme.background,
     ) {
-        Column(Modifier.padding(horizontal = 17.dp, vertical = 15.dp)) {
+        Column(Modifier.padding(vertical = 12.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (lesson?.animated == true) PoseThumbnail(lesson.id, Modifier.size(78.dp, 64.dp))
+                InkMark(lesson?.id, Modifier.size(60.dp), routine.steps.indexOf(step) + 1)
                 Column(Modifier.weight(1f)) {
                     Text(step.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     step.dose?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
@@ -930,7 +881,7 @@ private fun ActiveTimerScreen(
 ) {
     val step = snapshot.currentStep
     val progress = step?.let { 1f - snapshot.currentStepRemainingMillis.toFloat() / (it.seconds * 1000f) } ?: 1f
-    val nextLogicalStep = snapshot.nextLogicalStep()
+    val upcoming = snapshot.nextStep
     var stopping by androidx.compose.runtime.saveable.rememberSaveable(snapshot.request?.sessionId) { mutableStateOf(false) }
     val requestStop = {
         if (snapshot.state == TimerEngineState.RUNNING) onPause()
@@ -955,7 +906,7 @@ private fun ActiveTimerScreen(
                 snapshot = snapshot,
                 progress = progress,
                 step = step,
-                nextLogicalStep = nextLogicalStep,
+                nextLogicalStep = upcoming,
                 voiceNotice = voiceNotice,
                 onPause = onPause,
                 onPrevious = onPrevious,
@@ -964,31 +915,55 @@ private fun ActiveTimerScreen(
                 onFinish = onFinish,
             )
         } else {
-            val small = maxHeight < 685.dp
+            val small = maxHeight < 704.dp
             val figure = step?.movementId?.let { io.s2qtech.shenk.model.MovementLibrary.byId[it] }
                 ?.takeIf { it.animated && step.phase !in setOf("rest", "休息") }
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 containerColor = MaterialTheme.colorScheme.background,
                 bottomBar = {
-                    TimerControlBar(snapshot, onPause, onPrevious, onNext, requestStop, onFinish)
+                    TimerControlBar(snapshot, onPause, onPrevious, onNext, onFinish)
                 },
             ) { padding ->
                 Column(
                     Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .padding(horizontal = 18.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (small) 2.dp else 6.dp),
                 ) {
-                    TimerTopline(snapshot, Modifier.fillMaxWidth())
-                    TimerHero(snapshot, progress, Modifier.fillMaxWidth().weight(if (figure == null) 1f else 2.65f),
+                    TimerTopline(snapshot, progress, Modifier.fillMaxWidth(), requestStop)
+                    TimerHero(snapshot, Modifier.fillMaxWidth().weight(if (figure == null) 1.3f else 1f),
                         compact = small, figure = figure)
-                    TimerDetails(step, voiceNotice, Modifier.fillMaxWidth().weight(1f),
-                        running = snapshot.state == TimerEngineState.RUNNING, showFigure = false) {
-                        if (snapshot.state == TimerEngineState.RUNNING) onPause()
+                    val running = snapshot.state == TimerEngineState.RUNNING
+                    val pauseForGuide = { if (running) onPause() }
+                    if (figure != null && step != null) {
+                        var details by remember(step.runtimeIndex) { mutableStateOf(false) }
+                        val notice = voiceNotice ?: step.warnings.firstOrNull()
+                        notice?.let {
+                            Text(it, Modifier.fillMaxWidth().clickable { pauseForGuide(); details = true },
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(Modifier.fillMaxWidth().testTag("timer-guidance"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
+                            MovementLink(figure.id, pauseForGuide, showTitle = false)
+                            TextButton(onClick = { pauseForGuide(); details = true }) {
+                                Icon(Icons.Rounded.Info, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("动作要领", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (details) ShenkModalBottomSheet(onDismissRequest = { details = false }) {
+                            TimerDetails(step, voiceNotice, Modifier.fillMaxWidth().height(340.dp),
+                                running = false, showFigure = false, onDemonstrate = {})
+                        }
+                    } else {
+                        TimerDetails(step, voiceNotice, Modifier.fillMaxWidth().weight(1f),
+                            running = running, showFigure = false, onDemonstrate = pauseForGuide)
                     }
-                    NextActionStrip(nextLogicalStep, Modifier.fillMaxWidth())
+                    NextActionStrip(upcoming, Modifier.fillMaxWidth())
                 }
             }
         }
@@ -1011,15 +986,16 @@ internal fun LandscapeActiveTimerScreen(
     Row(
         Modifier
             .fillMaxSize()
+            .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(start = 16.dp, top = 26.dp, end = 12.dp, bottom = 10.dp),
+            .padding(start = 16.dp, top = 2.dp, end = 12.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(
             Modifier.weight(1f).fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            TimerTopline(snapshot, Modifier.fillMaxWidth())
+            TimerTopline(snapshot, progress, Modifier.fillMaxWidth())
             Row(
                 Modifier.fillMaxWidth().weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1030,7 +1006,6 @@ internal fun LandscapeActiveTimerScreen(
                 ) {
                     TimerHero(
                         snapshot = snapshot,
-                        progress = progress,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         compact = true,
                     )
@@ -1058,33 +1033,30 @@ internal fun LandscapeActiveTimerScreen(
 }
 
 @Composable
-private fun TimerTopline(snapshot: TimerSnapshot, modifier: Modifier = Modifier) {
+private fun TimerTopline(
+    snapshot: TimerSnapshot, progress: Float, modifier: Modifier = Modifier, onStop: (() -> Unit)? = null,
+) {
     val routineTitle = snapshot.request?.routine?.title ?: "训练"
-    Surface(modifier = modifier, color = MaterialTheme.colorScheme.background) {
+    val (preceding, total) = remember(snapshot.steps, snapshot.currentStepIndex) {
+        snapshot.steps.take(snapshot.currentStepIndex).sumOf { it.seconds } to snapshot.totalPlannedSeconds.coerceAtLeast(1)
+    }
+    val position = (preceding + (snapshot.currentStep?.seconds ?: 0) * progress) / total
+    Column(modifier) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                routineTitle,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "${snapshot.currentLogicalAction} / ${snapshot.logicalActionCount}",
-                modifier = Modifier.padding(horizontal = 14.dp),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                "还剩 ${formatClock(snapshot.totalRemainingSeconds())}",
-                modifier = Modifier.weight(1f),
-                color = MaterialTheme.colorScheme.secondary,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                textAlign = androidx.compose.ui.text.style.TextAlign.End,
-            )
+            if (onStop != null) {
+                IconButton(onClick = onStop, enabled = snapshot.state in ACTIVE_TIMER_STATES) {
+                    Icon(Icons.Rounded.StopCircle, "结束训练")
+                }
+            }
+            Text(routineTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                textAlign = if (onStop == null) androidx.compose.ui.text.style.TextAlign.Start else androidx.compose.ui.text.style.TextAlign.Center)
+            if (onStop == null) Text("${snapshot.currentLogicalAction} / ${snapshot.logicalActionCount}",
+                style = MaterialTheme.typography.labelLarge)
             TimerSoundButton()
+        }
+        Box(Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.outlineVariant)) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(position.coerceIn(0f, 1f)).background(InkOrange))
         }
     }
 }
@@ -1095,62 +1067,32 @@ private fun TimerControlBar(
     onPause: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
-    onStop: () -> Unit,
     onFinish: () -> Unit,
 ) {
     val active = snapshot.state in ACTIVE_TIMER_STATES
     val terminal = snapshot.state in TERMINAL_TIMER_STATES
-    Surface(
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        color = MaterialTheme.colorScheme.background,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    Row(
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = onPrevious,
-                enabled = active && snapshot.currentStepIndex > 0,
-                modifier = Modifier.size(50.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50)),
-            ) {
-                Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一个动作")
-            }
-            Button(
-                onClick = if (terminal) onFinish else onPause,
-                modifier = Modifier.weight(1.45f).heightIn(min = 60.dp),
-                shape = RoundedCornerShape(50),
-            ) {
-                when (snapshot.state) {
-                    TimerEngineState.RUNNING -> {
-                        Icon(Icons.Rounded.Pause, contentDescription = null)
-                        Spacer(Modifier.size(8.dp))
-                        Text("暂停", maxLines = 1)
-                    }
-                    TimerEngineState.PAUSED -> {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.size(8.dp))
-                        Text("继续", maxLines = 1)
-                    }
-                    else -> Text("补训练记录", maxLines = 1)
-                }
-            }
-            IconButton(
-                onClick = onNext,
-                enabled = active,
-                modifier = Modifier.size(50.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(50)),
-            ) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "下一个动作")
-            }
-            IconButton(
-                onClick = onStop,
-                enabled = active,
-                modifier = Modifier.size(52.dp),
-            ) {
-                Icon(Icons.Rounded.StopCircle, contentDescription = "结束训练", tint = MaterialTheme.colorScheme.secondary)
-            }
+        IconButton(onClick = onPrevious, enabled = active && snapshot.currentStepIndex > 0,
+            modifier = Modifier.size(54.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))) {
+            Icon(Icons.Rounded.SkipPrevious, "上一个动作")
+        }
+        Button(onClick = if (terminal) onFinish else onPause,
+            modifier = Modifier.weight(1f).heightIn(min = 56.dp), shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = InkOrange, contentColor = InkBlack)) {
+            val running = snapshot.state == TimerEngineState.RUNNING
+            if (!terminal) Icon(if (running) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(26.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(if (terminal) "补训练记录" else if (running) "暂停" else "继续",
+                fontSize = 19.sp, fontWeight = FontWeight.Black)
+        }
+        IconButton(onClick = onNext, enabled = active,
+            modifier = Modifier.size(54.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))) {
+            Icon(Icons.Rounded.SkipNext, "下一个动作")
         }
     }
 }
@@ -1170,12 +1112,10 @@ private fun TimerControlRail(
     Surface(
         modifier = modifier,
         tonalElevation = 0.dp,
-        shadowElevation = 3.dp,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.background,
     ) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 10.dp),
+            Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1188,9 +1128,10 @@ private fun TimerControlRail(
             }
             Button(
                 onClick = if (terminal) onFinish else onPause,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 94.dp),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
-                shape = RoundedCornerShape(21.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 72.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = InkOrange, contentColor = InkBlack),
+                shape = RoundedCornerShape(16.dp),
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1233,7 +1174,6 @@ private fun TimerControlRail(
 @Composable
 private fun TimerHero(
     snapshot: TimerSnapshot,
-    progress: Float,
     modifier: Modifier,
     compact: Boolean = false,
     figure: io.s2qtech.shenk.model.Movement? = null,
@@ -1247,7 +1187,7 @@ private fun TimerHero(
         step?.part == RuntimePart.SIDE -> listOfNotNull(step.side ?: "单侧练习",
             snapshot.nextStep?.takeIf { it.logicalIndex == step.logicalIndex && it.side != null }?.let { "接着换${it.side}" }
         ).joinToString(" · ")
-        else -> step?.phase?.takeIf { it.any { ch -> ch in '一'..'龥' } } ?: "训练中"
+        else -> inkPhaseLabel(step?.phase) ?: "训练中"
     }
     val title = when (step?.part) {
         RuntimePart.SWITCH -> step.speechText
@@ -1255,48 +1195,41 @@ private fun TimerHero(
         else -> step?.name ?: "训练完成"
     }
     val palette = MaterialTheme.colorScheme
-    val paused = snapshot.state == TimerEngineState.PAUSED
-    val accent = if (paused) palette.secondary else Color(0xFFFA7545)
-    Surface(modifier = modifier.testTag("timer-hero"), color = palette.surface, shape = RoundedCornerShape(28.dp)) {
-        Column(
-            Modifier.fillMaxSize()
-                .background(Brush.linearGradient(listOf(palette.primaryContainer.copy(alpha = .84f), palette.surfaceVariant.copy(alpha = .34f), palette.surface)))
-                .padding(horizontal = 18.dp, vertical = if (compact) 9.dp else 15.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Box(Modifier.size(7.dp).background(accent, RoundedCornerShape(50)))
-                Text(phase, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    val running = snapshot.state == TimerEngineState.RUNNING
+    BoxWithConstraints(modifier.testTag("timer-hero")) {
+        val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val tight = maxHeight < 214.dp || maxHeight.value / scale < 154f
+        val watch = formatClock(snapshot.remainingSeconds)
+        val digits = minOf(maxWidth.value / (watch.length * .60f),
+            maxHeight.value * (if (figure == null) .47f else .26f), 112f)
+        val elapsed = formatClock((snapshot.activeMillis / 1000L).toInt())
+        val total = remember(snapshot.steps) { inkDuration(snapshot.totalPlannedSeconds) }
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = if (figure == null) Arrangement.Center else Arrangement.Top) {
+            if (!compact && !tight) Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(phase, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                    color = palette.tertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (figure != null) Text("第 ${snapshot.currentLogicalAction} / ${snapshot.logicalActionCount} 项",
+                    style = MaterialTheme.typography.labelMedium, color = palette.onSurfaceVariant)
             }
+            if (!compact && !tight) Spacer(Modifier.height(8.dp))
+            Text(title, fontSize = if (tight) 19.sp else if (compact) 25.sp else 32.sp,
+                lineHeight = if (tight) 23.sp else if (compact) 31.sp else 40.sp,
+                fontWeight = FontWeight.Black, maxLines = if (tight || compact || title.length < 10) 1 else 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center, overflow = TextOverflow.Ellipsis)
+            // Convert the measured space to sp using the system's non-linear scaling curve.
+            val displaySize = with(androidx.compose.ui.platform.LocalDensity.current) { digits.dp.toSp() }
+            Text(watch, style = MaterialTheme.typography.displayLarge.copy(
+                fontSize = displaySize, lineHeight = displaySize * 1.12f,
+                letterSpacing = displaySize * -.036f, fontWeight = FontWeight.Black, fontFeatureSettings = "tnum"),
+                maxLines = 1)
+            if (!tight || this@BoxWithConstraints.maxHeight.value > 154 * scale) Text("已练 $elapsed   ·   共 $total",
+                style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, color = palette.onSurfaceVariant)
             if (figure != null && step != null) androidx.compose.runtime.key(step.runtimeIndex, figure.id) {
-                TimerFigure(figure, !paused && step.part in setOf(RuntimePart.ACTION, RuntimePart.SIDE),
-                    Modifier.weight(1f).padding(vertical = 3.dp))
-            }
-            Spacer(Modifier.height(if (figure != null) 2.dp else 8.dp))
-            Text(
-                title,
-                style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = if (compact) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(if (compact) 2.dp else 5.dp))
-            Text(
-                formatClock(snapshot.remainingSeconds),
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-                style = MaterialTheme.typography.displayLarge.copy(
-                    fontSize = if (compact || snapshot.remainingSeconds >= 3600) 52.sp else 78.sp,
-                    lineHeight = if (compact || snapshot.remainingSeconds >= 3600) 58.sp else 88.sp,
-                    letterSpacing = if (compact) (-2).sp else (-3).sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
-            Spacer(Modifier.height(5.dp))
-            Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50)).background(palette.outlineVariant)) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f)).background(accent, RoundedCornerShape(50)))
+                TimerFigure(figure, running && step.part in setOf(RuntimePart.ACTION, RuntimePart.SIDE),
+                    Modifier.weight(1f).padding(top = if (compact) 5.dp else 16.dp))
             }
         }
     }
@@ -1304,37 +1237,17 @@ private fun TimerHero(
 
 @Composable
 private fun NextActionStrip(next: RuntimeStep?, modifier: Modifier) {
-    Surface(
-        modifier = modifier.testTag("timer-next-action"),
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 11.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(26.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text("接下来", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                Text(
-                    next?.name?.removePrefix("准备：") ?: "这是最后一项",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            next?.let {
-                Text(formatClock(it.seconds), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.secondary)
-            }
+    Column(modifier.testTag("timer-next-action")) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("接下来", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(next?.name ?: "这是最后一项", Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            if (next != null) Text(inkDuration(next.seconds), style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
 }
@@ -1422,109 +1335,83 @@ private fun PostWorkoutSheet(
     var result by remember(session.id) { mutableStateOf<String?>(null) }
     var notes by remember(session.id) { mutableStateOf("") }
     val title = session.routineSnapshot["title"]?.jsonPrimitive?.content ?: "训练"
-    val completedActions = session.stepResults.count { it.completed }
-    val totalActions = session.stepResults.size
     ShenkModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.background,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(13.dp),
-        ) {
-            Surface(
-                modifier = Modifier.size(58.dp).align(Alignment.CenterHorizontally),
-                color = MaterialTheme.colorScheme.primary,
-                shape = RoundedCornerShape(21.dp),
-                shadowElevation = 4.dp,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
-                }
-            }
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("已保留本次计时", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(if (session.completion == "completed") "训练完成" else "训练已结束", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text("$title · ${formatDuration(session.actualSeconds)}", color = MaterialTheme.colorScheme.secondary)
-            }
-            Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                shape = RoundedCornerShape(18.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 15.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    CompletionFact("完成动作", if (totalActions > 0) "$completedActions / $totalActions" else "—")
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 22.dp)) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (session.completion == "completed") "计时完成" else "训练已结束",
+                    style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black)
+                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
                     CompletionFact("有效训练", formatClock(session.activeSeconds))
                     CompletionFact("暂停", formatClock(session.pausedSeconds))
+                    CompletionFact("总用时", formatClock(session.elapsedSeconds))
                 }
-            }
-            OutlinedTextField(
-                value = heartRate,
-                onValueChange = { heartRate = it.filter(Char::isDigit).take(3) },
-                label = { Text("平均心率（可选）") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("体感强度", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { effort = if (effort == null) 5f else null }) {
-                        Text(if (effort == null) "补充评分" else "清除评分")
+                HorizontalDivider()
+                OutlinedTextField(
+                    value = heartRate,
+                    onValueChange = { heartRate = it.filter(Char::isDigit).take(3) },
+                    label = { Text("平均心率（可选）") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("体感强度", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { effort = if (effort == null) 5f else null }) {
+                            Text(if (effort == null) "补充评分" else "清除评分")
+                        }
+                    }
+                    effort?.let { value ->
+                        Text(value.toInt().toString() + " / 10")
+                        Slider(value = value, onValueChange = { effort = it }, valueRange = 1f..10f, steps = 8)
                     }
                 }
-                effort?.let { value ->
-                    Text(value.toInt().toString() + " / 10")
-                    Slider(value = value, onValueChange = { effort = it }, valueRange = 1f..10f, steps = 8)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("轻松", "合适", "吃力").forEach { value ->
+                        if (value == result) Button(onClick = { result = null }, modifier = Modifier.weight(1f)) { Text(value) }
+                        else FilledTonalButton(onClick = { result = value }, modifier = Modifier.weight(1f)) { Text(value) }
+                    }
                 }
+                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("备注（可选）") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                Text(
+                    "确认后计入训练记录。也可以稍后从训练页补充。",
+                    color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("轻松", "合适", "吃力").forEach { value ->
-                    if (value == result) Button(onClick = { result = null }, modifier = Modifier.weight(1f)) { Text(value) }
-                    else FilledTonalButton(onClick = { result = value }, modifier = Modifier.weight(1f)) { Text(value) }
-                }
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(onClick = onDismiss) { Text("稍后补充") }
+                InkButton("保存正式记录",
+                    onClick = {
+                        onSave(
+                            TrainingLog(
+                                id = "android-timer-log-${session.id}",
+                                date = session.date,
+                                type = session.trainingType,
+                                status = if (session.completion == "completed") "completed" else "short_version",
+                                source = "timer",
+                                title = title,
+                                durationSec = session.actualSeconds,
+                                averageHeartRate = heartRate.toIntOrNull(),
+                                perceivedEffort = effort?.toInt(),
+                                subjectiveResult = result,
+                                notes = notes.takeIf(String::isNotBlank),
+                                timerSessionId = session.id,
+                                timerSessionIds = listOf(session.id),
+                                calendarVisible = session.calendarVisible,
+                                countsTowardTraining = session.countsTowardTraining,
+                            ),
+                        )
+                    },
+                    modifier = Modifier.weight(1f).testTag("post-workout-save"))
             }
-            OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("备注（可选）") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-            Text(
-                "确认后计入训练记录。也可以稍后从训练页补充。",
-                color = MaterialTheme.colorScheme.secondary,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Button(
-                onClick = {
-                    onSave(
-                        TrainingLog(
-                            id = "android-timer-log-${session.id}",
-                            date = session.date,
-                            type = session.trainingType,
-                            status = if (session.completion == "completed") "completed" else "short_version",
-                            source = "timer",
-                            title = title,
-                            durationSec = session.actualSeconds,
-                            averageHeartRate = heartRate.toIntOrNull(),
-                            perceivedEffort = effort?.toInt(),
-                            subjectiveResult = result,
-                            notes = notes.takeIf(String::isNotBlank),
-                            timerSessionId = session.id,
-                            timerSessionIds = listOf(session.id),
-                            calendarVisible = session.calendarVisible,
-                            countsTowardTraining = session.countsTowardTraining,
-                        ),
-                    )
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("post-workout-save"),
-                shape = RoundedCornerShape(18.dp),
-            ) { Text("保存正式记录") }
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("稍后补充") }
         }
     }
 }

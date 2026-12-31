@@ -1060,6 +1060,21 @@ window.ShenkCoach = function createCoach(host) {
     </section>`;
   }
 
+  function progressSummary() {
+    const version = active("goal_sets",today())?.data;
+    const goal = version?.goals?.find(item=>metric(item)==="生活目标") || version?.goals?.[0];
+    if (!goal) return "";
+    const description = metric(goal)==="生活目标" ? goal.target :
+      [metric(goal),goal.target,goal.unit].filter(v=>v!=null && v!=="").join(" ");
+    const date = today();
+    const last = milestones().filter(({data})=>data.confirmedOn<=date &&
+      data.confirmedOn>=version.effectiveFrom && (!data.outlook || data.outlook.goalRef===version.id)).at(-1)?.data;
+    const estimate = previousOutlook(version,date)?.outlook;
+    return `<h3>${esc(description)}</h3>
+      ${last ? `<p>${esc(last.confirmedOn)} · ${esc(last.summary)}</p>` : ""}
+      ${estimate ? `<p>${esc(outlookLabel(estimate))}</p>` : ""}`;
+  }
+
   function contextPanel() {
     const version = active("goal_sets", today())?.data;
     const goals = version?.goals;
@@ -1082,7 +1097,7 @@ window.ShenkCoach = function createCoach(host) {
     const review = recorded && currentReview(date);
     const headline = future ? "那天有什么特别的情况？" : recorded ? "一起回顾这次记录？" :
       state.activeTab === "calendar" ? "这周过得怎么样？" :
-      state.activeTab === "timer" ? "这组做起来怎么样？" :
+      state.activeTab === "timer" ? (state.timerFrameUrl ? "跟练还顺利吗？" : "今天想怎么练？") :
       ["data","records"].includes(state.activeTab) ? "想看看最近的变化？" : "今天感觉怎么样？";
     const picks = [
       ["calendar", future ? "那天要加班，最多就二十分钟" : "明天要加班，最多就二十分钟"],
@@ -1115,9 +1130,12 @@ window.ShenkCoach = function createCoach(host) {
     const checkIn = state.activeTab === "today" && date === today() && !review &&
       (due ? "上次约好回来看看「" + due.summary + "」。这段时间实际做起来怎么样？" :
         latest?.short >= 2 ? "这七天有 " + latest.short + " 次练了短版。最近时间比较紧，还是原来的量有点吃力？" : "");
+    const setup = state.activeTab === "today" && !recorded && !form.request && !notice && !busy ?
+      !host.configured() ? button("connect","连接身刻云服务 ↗") : !provider ? button("model","设置教练与模型 ↗") : "" : "";
     return `<div class="coach-greeting">
       <h2>${headline}</h2>
       <p>${esc(checkIn || intro)}</p>
+      ${setup ? `<div class="coach-first">${setup}</div>` : ""}
       ${progressLine(active("goal_sets",today())?.data)}
       <div class="coach-prompts">${picks.map(([name,p]) => `<button type="button" data-prompt="${p}">${icon(name)}<span>${p}</span>${glyph("use")}</button>`).join("")}
         ${hasRoutine ? `<button type="button" data-coach-action="choose">${icon("layers")}<span>调整一套方案里的动作</span>${glyph("use")}</button>` : ""}
@@ -1142,13 +1160,15 @@ window.ShenkCoach = function createCoach(host) {
     const needsConnection = !host.configured() && !busy && form.request && notice;
     return `<aside class="coach-workspace coach-panel" id="coach-panel" tabindex="-1" aria-label="身刻教练" aria-busy="${busy}" ${state.detailOpen ? 'aria-hidden="true" inert' : ""}>
       <header class="coach-top">
-        <img src="${!provider || provider.id === "deepseek" ? "assets/coach/deepseek.svg" :
-          provider.baseUrl === official.baseUrl ? "assets/coach/openai.svg" : host.symbol}" alt="" width="38" height="38">
+        ${provider ? `<img src="${provider.id === "deepseek" ? "assets/coach/deepseek.svg" :
+          provider.baseUrl === official.baseUrl ? "assets/coach/openai.svg" : host.symbol}" alt="" width="38" height="38">` :
+          `<span class="coach-signal">${window.ShenkSessionView?.wave || icon("activity")}</span>`}
         <div class="coach-name"><strong>身刻教练</strong><span>${tones[tone]} · ${details[detail]}</span></div>
         ${hasSession && !draft && !setting ? `<button type="button" class="new-chat" data-coach-action="reset" title="新对话" aria-label="新对话" ${busy ? "disabled" : ""}>${glyph("add")}<span>新对话</span></button>` : ""}
-        ${!state.coachFocus ? `<button type="button" class="coach-more" data-coach-action="details">目标与方案</button>` : ""}
+        ${!state.coachFocus && !(state.activeTab === "timer" && state.timerFrameUrl) ? `<button type="button" class="coach-more" data-coach-action="${state.coachDetails ? "chat" : "details"}">${state.coachDetails ? "回到原页" : "目标与方案"}</button>` : ""}
         <button type="button" data-coach-action="settings" title="${setting ? "返回对话" : "教练设置"}" aria-label="${setting ? "返回对话" : "教练设置"}" ${busy ? "disabled" : ""}>${icon("settings")}</button>
         <button type="button" class="coach-expand" data-coach-action="expand" title="${expand}" aria-label="${expand}">${glyph(state.coachFocus ? "shrink" : "expand")}</button>
+        <button type="button" class="coach-close" data-coach-action="hide" aria-label="收起教练">×</button>
       </header>
       ${setting ? `<div class="coach-config">${preferencesPanel()}</div>` : `<div class="coach-thread" aria-label="教练对话">
         ${focus}
@@ -1212,6 +1232,20 @@ window.ShenkCoach = function createCoach(host) {
     if (focusInput) app.querySelector(draft ? ".coach-preview" : "[data-conversation] textarea")?.focus({ preventScroll: true });
   }
 
+  function close() {
+    state.coachOpen = state.coachFocus = state.coachDetails = false;
+    if (state.activeTab === "plan") state.activeTab = "data";
+    render();
+    app.querySelector(".coach-line, [data-chat-toggle], #main-content")?.focus({preventScroll:true});
+  }
+
+  function openConversation() {
+    state.coachOpen = true;
+    state.coachDetails = false;
+    render();
+    revealLatest(true);
+  }
+
   function open(date, routineId) {
     if (!busy && !draft && !form.question) {
       if (date !== (reviewDate || today())) topic = "";
@@ -1223,12 +1257,7 @@ window.ShenkCoach = function createCoach(host) {
     state.detailOpen = false;
     state.coachDetails = false;
     setting = false;
-    if (window.matchMedia?.("(max-width: 900px)").matches) {
-      if (app.querySelector("[data-timer-frame]")) state.coachFocus = true;
-      else state.activeTab = "plan";
-    }
-    render();
-    revealLatest(true);
+    openConversation();
   }
 
   function send() {
@@ -1400,7 +1429,9 @@ window.ShenkCoach = function createCoach(host) {
       if (window.confirm("撤销最近一次教练调整？本次新增的版本将停用，原版本保留。")) perform(() => undo(coachUndo));
     });
     each("[data-coach-action]", ({ coachAction: action }) => {
+      if (action === "hide") { close(); return; }
       if (action === "expand" || action === "details" || action === "chat") {
+        state.coachOpen = true;
         if (action === "expand") state.coachFocus = !state.coachFocus;
         state.coachDetails = action === "details";
         render();
@@ -1461,5 +1492,5 @@ window.ShenkCoach = function createCoach(host) {
     if (!busy && !draft && !form.question && !form.request) form.request = title + "怎么练，有哪些地方需要注意？";
     open(reviewDate || today());
   });
-  return { bind, saveMemory, memories, saveMilestone, previewLifeGoal, summary, workspace, captureView, contextPanel, preferencesPanel, configure, propose, discardDraft, confirmOutlook, confirmDraft, undo, daily, currentReview };
+  return { bind, open, openConversation, close, saveMemory, memories, saveMilestone, previewLifeGoal, summary, workspace, captureView, contextPanel, progressSummary, preferencesPanel, configure, propose, discardDraft, confirmOutlook, confirmDraft, undo, daily, currentReview };
 };

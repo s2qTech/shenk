@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -55,6 +56,17 @@ fun DataScreen(
     repository: CalendarRecordRepository,
     modifier: Modifier = Modifier,
 ) {
+    var body by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    if (body) {
+        androidx.activity.compose.BackHandler { body = false }
+        BodyData(repository, modifier) { body = false }
+    } else {
+        InkProgress(repository, modifier) { body = true }
+    }
+}
+
+@Composable
+private fun BodyData(repository: CalendarRecordRepository, modifier: Modifier, back: () -> Unit) {
     val today = rememberCurrentDate()
     val trends by remember(repository, today) { repository.observeBodyTrends(today) }.collectAsState(initial = null)
     val kinds = MetricKind.entries
@@ -69,7 +81,10 @@ fun DataScreen(
             .testTag("data-screen"),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        SheetHeader("数据", "查看体重、体脂、肌肉和腰围的时间线图。")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("身体趋势", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Black)
+            androidx.compose.material3.TextButton(back) { Text("返回进展") }
+        }
         MetricTabs(
             pagerState = pagerState,
             kinds = kinds,
@@ -96,7 +111,7 @@ fun DataScreen(
             } else {
                 BodyMetricChart(
                     trend = value.trend(kind),
-                    lineColor = kind.chartColor(),
+                    lineColor = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.testTag("body-metric-chart-${kind.name.lowercase()}"),
                 )
             }
@@ -166,9 +181,7 @@ private fun BodyMetricChart(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(20.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = MaterialTheme.colorScheme.background,
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
             Row(
@@ -191,7 +204,7 @@ private fun BodyMetricChart(
                     Text(
                         "%+.1f %s".format(change, trend.kind.unit),
                         style = MaterialTheme.typography.labelLarge,
-                        color = trend.changeColor(change),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -224,7 +237,7 @@ private fun BodyMetricChart(
 @Composable
 private fun TrendCanvas(trend: MetricTrend, lineColor: Color) {
     val gridColor = MaterialTheme.colorScheme.outlineVariant
-    val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val surfaceColor = MaterialTheme.colorScheme.background
     Canvas(
         Modifier
             .fillMaxWidth()
@@ -253,7 +266,7 @@ private fun TrendCanvas(trend: MetricTrend, lineColor: Color) {
         points.forEachIndexed { index, point ->
             if (index == points.lastIndex) {
                 drawCircle(surfaceColor, 7.dp.toPx(), point)
-                drawCircle(lineColor, 5.dp.toPx(), point)
+                drawCircle(InkOrange, 5.dp.toPx(), point)
             } else {
                 drawCircle(lineColor, 2.5.dp.toPx(), point)
             }
@@ -273,21 +286,6 @@ private fun MetricKind.tabLabel(): String = when (this) {
     MetricKind.BODY_FAT -> "体脂"
     MetricKind.MUSCLE -> "肌肉"
     MetricKind.WAIST -> "腰围"
-}
-
-private fun MetricKind.chartColor(): Color = when (this) {
-    MetricKind.WEIGHT -> Color(0xFF4F7A61)
-    MetricKind.BODY_FAT -> Color(0xFFC58645)
-    MetricKind.MUSCLE -> Color(0xFF4C82A6)
-    MetricKind.WAIST -> Color(0xFF7867A8)
-}
-
-@Composable
-private fun MetricTrend.changeColor(change: Double): Color {
-    if (abs(change) < 0.05) return MaterialTheme.colorScheme.secondary
-    val lowerIsBetter = kind in setOf(MetricKind.WEIGHT, MetricKind.BODY_FAT, MetricKind.WAIST)
-    val favorable = if (lowerIsBetter) change < 0 else change > 0
-    return if (favorable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
 }
 
 private fun LocalDate.chartDate(): String = format(DateTimeFormatter.ofPattern("M/d"))

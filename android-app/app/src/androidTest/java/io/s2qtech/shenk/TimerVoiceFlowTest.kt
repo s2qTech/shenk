@@ -74,7 +74,10 @@ class TimerVoiceFlowTest {
         assertEquals(id, timer.terminalFact()?.id)
         assertEquals("stopped", timer.terminalFact()?.completion)
         assertTrue(app.assets.openFd("timer-voice/guide_wallpush.mp3").use { it.length } > 1024)
-        compose.onNodeWithText("稍后补充").performScrollTo().performClick()
+        compose.onNodeWithText("总用时").assertIsDisplayed()
+        compose.onNodeWithText("完成动作").assertDoesNotExist()
+        compose.onNodeWithTag("post-workout-save").assertIsDisplayed()
+        compose.onNodeWithText("稍后补充").assertIsDisplayed().performClick()
         compose.waitUntil(8000) { timer.snapshot.value.state == TimerEngineState.IDLE }
         compose.runOnIdle { app.timerVoice.change(GuidanceMode.COACH) }
     }

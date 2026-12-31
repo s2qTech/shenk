@@ -3,8 +3,11 @@ package io.s2qtech.shenk
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +74,8 @@ internal fun CoachWorkspace(
     backLabel: String = "返回今日",
     initialMessage: String = "",
     focusDate: java.time.LocalDate? = null,
+    openProgress: Boolean = false,
+    addProgressOnOpen: Boolean = false,
 ) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(false) }
@@ -111,6 +117,8 @@ internal fun CoachWorkspace(
             runCatching { SyncScheduler(context).enqueue() }
         },
         providerModel = model, providerReady = configured,
+        openProgress = openProgress,
+        addProgressOnOpen = addProgressOnOpen,
         onSettings = { settings = true },
         initialMessage = initialMessage, focusDate = focusDate, lastBatch = latest?.takeIf { it.canUndo }?.latestBatchId,
         confirm = { draft ->
@@ -161,18 +169,21 @@ internal fun CoachForm(
     goalRef: String? = null,
     recent: JsonObject? = null,
     cycleLines: List<String> = emptyList(),
+    openProgress: Boolean = false,
+    addProgressOnOpen: Boolean = false,
     confirmOutlook: (suspend (OutlookPreview) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     val scroll = rememberScrollState()
     var choosing by remember { mutableStateOf(false) }
     var topic by remember { mutableStateOf<String?>(null) }
     var turns by remember { mutableStateOf(emptyList<Pair<String, CoachResult.Advice>>()) }
     var edit by remember { mutableStateOf<MemoryEdit?>(null) }
     var showMemories by remember { mutableStateOf(false) }
-    var showProgress by remember { mutableStateOf(false) }
-    var entry by remember { mutableStateOf<ProgressEdit?>(null) }
+    var showProgress by remember { mutableStateOf(openProgress) }
+    var entry by remember { mutableStateOf(if (addProgressOnOpen && addProgress != null) ProgressEdit(false) else null) }
     var removing by remember { mutableStateOf<GoalMilestone?>(null) }
     var goalCandidate by remember { mutableStateOf<CoachResult.Advice?>(null) }
     var undoPrompt by remember { mutableStateOf<String?>(null) }
@@ -334,266 +345,277 @@ internal fun CoachForm(
             dismissButton = { TextButton(onClick = { undoPrompt = null }) { Text("取消") } })
     }
     LaunchedEffect(turns.lastOrNull(), question, choosing, error) {
-        if (error != null || question != null) scroll.animateScrollTo(scroll.maxValue)
-        else if (turns.isNotEmpty() || choosing) scroll.animateScrollTo((scroll.maxValue - scroll.viewportSize / 3).coerceAtLeast(0))
+        if (error != null || question != null || turns.isNotEmpty() || choosing) scroll.animateScrollTo(scroll.maxValue)
     }
     BackHandler {
         if (!busy) {
             if (draft != null && applied == null) discardDraft() else onBack()
         }
     }
-    Column(
-        Modifier.fillMaxWidth().imePadding().verticalScroll(scroll).padding(start = 22.dp, end = 22.dp, bottom = 26.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        val preview = draft
-        val batch = applied
-        val schedule = preview?.patch?.let { "dailyPlanItems" in it || "planAdjustments" in it } == true
-        val isGoal = !schedule && preview?.context?.goals == true
-        when {
-            batch != null -> {
-                PlanningSubpageHeader("已保存到本机", if (schedule) "日历已更新，训练记录不变。" else if (isGoal) "新目标从今天起生效。" else
-                    "新版已加入训练库，原方案和既有日历安排仍保留。", onBack, backLabel)
-                MovementLinks(preview?.demonstrations.orEmpty().flatten().distinct())
-                OutlinedButton(onClick = { runAction {
-                    undo(batch)
-                    applied = null
-                    input = ""
-                    clearReply()
-                    error = "已撤销本次调整。"
-                } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("撤销本次调整") }
-                TextButton(onClick = {
-                    topic = preview?.context?.request?.request
-                    val saved = if (schedule) "已更新日历" else if (isGoal) "新目标已生效" else "已保存新版动作方案"
-                    val sent = preview?.context?.request?.request ?: input
-                    val text = if (schedule && preview?.context?.request?.astraHigh == true && !preview.lead.isNullOrBlank())
-                        saved + "\n" + preview.lead else saved
-                    turns = (turns.map { if (it.second === goalCandidate) it.first to it.second.copy(note = null) else it } +
-                        (sent to CoachResult.Advice(text, outlook = preview?.outlook, spokenOn = preview?.context?.date,
-                            note = preview?.note, previous = preview?.previous))).takeLast(3)
-                    applied = null
-                    input = ""
-                    routineId = null
-                    choosing = false
-                    clearReply()
-                }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("继续聊") }
-                Button(onClick = onBack, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("完成") }
+    val preview = draft
+    val batch = applied
+    Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 18.dp)) {
+        if (preview == null && batch == null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onBack, enabled = !busy, modifier = Modifier.testTag("planning-subpage-back")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, backLabel)
+                }
+                CoachSignal(Modifier.size(27.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("身刻教练", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+                if (onSettings != null) TextButton({
+                    focus.clearFocus()
+                    keyboard?.hide()
+                    onSettings()
+                }, enabled = !busy) { Text("教练设置") }
             }
-            preview != null -> {
-                PlanningSubpageHeader("确认调整", preview.explanation, { if (!busy) discardDraft() }, "返回修改")
-                preview.coachModel?.let { Text("智能 · " + it, style = MaterialTheme.typography.labelMedium) }
-                preview.lookupLabel?.let { CoachSources(it) }
-                preview.lead?.let {
-                    Text(it, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("coach-draft-lead"))
+            HorizontalDivider()
+        }
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            val schedule = preview?.patch?.let { "dailyPlanItems" in it || "planAdjustments" in it } == true
+            val isGoal = !schedule && preview?.context?.goals == true
+            when {
+                batch != null -> {
+                    PlanningSubpageHeader("已保存到本机", if (schedule) "日历已更新，训练记录不变。" else if (isGoal) "新目标从今天起生效。" else
+                        "新版已加入训练库，原方案和既有日历安排仍保留。", onBack, backLabel)
+                    MovementLinks(preview?.demonstrations.orEmpty().flatten().distinct())
+                    OutlinedButton(onClick = { runAction {
+                        undo(batch)
+                        applied = null
+                        input = ""
+                        clearReply()
+                        error = "已撤销本次调整。"
+                    } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("撤销本次调整") }
+                    TextButton(onClick = {
+                        topic = preview?.context?.request?.request
+                        val saved = if (schedule) "已更新日历" else if (isGoal) "新目标已生效" else "已保存新版动作方案"
+                        val sent = preview?.context?.request?.request ?: input
+                        val text = if (schedule && preview?.context?.request?.astraHigh == true && !preview.lead.isNullOrBlank())
+                            saved + "\n" + preview.lead else saved
+                        turns = (turns.map { if (it.second === goalCandidate) it.first to it.second.copy(note = null) else it } +
+                            (sent to CoachResult.Advice(text, outlook = preview?.outlook, spokenOn = preview?.context?.date,
+                                note = preview?.note, previous = preview?.previous))).takeLast(3)
+                        applied = null
+                        input = ""
+                        routineId = null
+                        choosing = false
+                        clearReply()
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("继续聊") }
+                    Button(onClick = onBack, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("完成") }
                 }
-                preview.note?.let { Text("处理日历后可单独确认" + coachMemoryLabels[it.slot] + " · " + it.summary) }
-                preview.outlook?.let {
-                    Text("目标复评 · " + it.summary)
-                    Text(it.outlook.label(LocalDate.now()) + " · " + it.outlook.condition)
-                    Text("处理日历草案后，继续聊可单独确认复评。", style = MaterialTheme.typography.bodySmall)
-                }
-                Text(if (schedule) "日历安排" else if (isGoal) "个人目标" else preview.context.source?.data?.text("title").orEmpty(),
-                    style = MaterialTheme.typography.titleLarge)
-                preview.weekChanges.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                CoachItems("当前", preview.before, "暂无目标")
-                CoachItems("调整后", preview.after, "", highlight = true, demonstrations = preview.demonstrations)
-                if (preview.removed.isNotEmpty()) {
-                    Text("新版不再包含", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
-                    preview.removed.forEach { Text(it) }
-                }
-                val endDate = preview.context.source?.data?.text("effectiveTo")
-                Text(if (schedule) "只调整列出的日期。改动当天安排会解除原方案关联，保留原训练方案。" else if (isGoal && endDate != null) "确认后新目标从今天起生效，沿用结束日 $endDate，保留历史版本。"
-                    else if (isGoal) "确认后新目标从今天起生效，保留过去的目标记录。"
-                    else "另存为新版，保留原方案和日历安排。",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = { runAction { applied = confirm(preview); scroll.scrollTo(0) } }, shape = MaterialTheme.shapes.small,
-                    enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("coach-confirm")) {
-                    Text(if (busy) "正在保存…" else if (schedule) "确认更新日历" else if (isGoal) "确认启用新目标" else "确认保存为新版")
-                }
-                TextButton(onClick = { discardDraft(); input = "" }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("放弃草案") }
-            }
-            else -> {
-                PlanningSubpageHeader("身刻教练",
-                    if (focusDate != null) "正在聊 ${focusDate.monthValue} 月 ${focusDate.dayOfMonth} 日的训练。"
-                    else "可以聊近况，也可以改目标、动作和日程。", onBack, backLabel,
-                    onSettings = onSettings?.takeUnless { busy })
-                val due = memories.firstOrNull { it.note.reviewOn?.let { day -> day <= LocalDate.now() } == true &&
-                    !(it.note.slot == "goal" && goals.any { g -> g.startsWith("生活目标 ") } || it.note.slot == "milestone" && progress.isNotEmpty()) }
-                if (previewGoal != null && addProgress != null) {
-                    TextButton(onClick = { showProgress = !showProgress }, enabled = !busy, modifier = Modifier.testTag("coach-progress")) {
-                        Text(if (showProgress) "收起目标与进展" else "目标与进展 · " + progress.size)
+                preview != null -> {
+                    PlanningSubpageHeader("确认调整", preview.explanation, { if (!busy) discardDraft() }, "返回修改")
+                    preview.coachModel?.let { Text("智能 · " + it, style = MaterialTheme.typography.labelMedium) }
+                    preview.lookupLabel?.let { CoachSources(it) }
+                    preview.lead?.let {
+                        Text(it, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("coach-draft-lead"))
                     }
-                    if (showProgress) {
-                        if (goals.isNotEmpty()) Text(goals.joinToString("、"))
+                    preview.note?.let { Text("处理日历后可单独确认" + coachMemoryLabels[it.slot] + " · " + it.summary) }
+                    preview.outlook?.let {
+                        Text("目标复评 · " + it.summary)
+                        Text(it.outlook.label(LocalDate.now()) + " · " + it.outlook.condition)
+                        Text("处理日历草案后，继续聊可单独确认复评。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(if (schedule) "日历安排" else if (isGoal) "个人目标" else preview.context.source?.data?.text("title").orEmpty(),
+                        style = MaterialTheme.typography.titleLarge)
+                    preview.weekChanges.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    CoachItems("当前", preview.before, "暂无目标")
+                    CoachItems("调整后", preview.after, "", highlight = true, demonstrations = preview.demonstrations)
+                    if (preview.removed.isNotEmpty()) {
+                        Text("新版不再包含", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                        preview.removed.forEach { Text(it) }
+                    }
+                    val endDate = preview.context.source?.data?.text("effectiveTo")
+                    Text(if (schedule) "只调整列出的日期。改动当天安排会解除原方案关联，保留原训练方案。" else if (isGoal && endDate != null) "确认后新目标从今天起生效，沿用结束日 $endDate，保留历史版本。"
+                        else if (isGoal) "确认后新目标从今天起生效，保留过去的目标记录。"
+                        else "另存为新版，保留原方案和日历安排。",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = { runAction { applied = confirm(preview); scroll.scrollTo(0) } }, shape = MaterialTheme.shapes.small,
+                        enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("coach-confirm")) {
+                        Text(if (busy) "正在保存…" else if (schedule) "确认更新日历" else if (isGoal) "确认启用新目标" else "确认保存为新版")
+                    }
+                    TextButton(onClick = { discardDraft(); input = "" }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("放弃草案") }
+                }
+                else -> {
+                    if (focusDate != null) Text("${focusDate.monthValue} 月 ${focusDate.dayOfMonth} 日的训练",
+                        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.tertiary)
+                    val due = memories.firstOrNull { it.note.reviewOn?.let { day -> day <= LocalDate.now() } == true &&
+                        !(it.note.slot == "goal" && goals.any { g -> g.startsWith("生活目标 ") } || it.note.slot == "milestone" && progress.isNotEmpty()) }
+                    if (previewGoal != null && addProgress != null) {
+                        TextButton(onClick = { showProgress = !showProgress }, enabled = !busy, modifier = Modifier.testTag("coach-progress")) {
+                            Text(if (showProgress) "收起目标与进展" else "目标与进展 · " + progress.size)
+                        }
+                        if (showProgress) {
+                            if (goals.isNotEmpty()) Text(goals.joinToString("、"))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { entry = ProgressEdit(true) }, enabled = !busy) { Text("设置生活目标") }
+                                OutlinedButton(onClick = { entry = ProgressEdit(false) }, enabled = !busy) { Text("记录进展") }
+                            }
+                            progress.asReversed().forEach { node ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(node.confirmedOn.toString() + " 确认", style = MaterialTheme.typography.labelMedium)
+                                        Text(node.summary)
+                                        node.outlook?.let { Text(it.label(LocalDate.now()) + " · " + it.condition,
+                                            style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                    if (removeProgress != null) TextButton(enabled = !busy, onClick = { removing = node }) { Text("删除") }
+                                }
+                            }
+                        }
+                    }
+                    if (updateMemory != null && memories.isNotEmpty()) {
+                        TextButton(onClick = { showMemories = !showMemories }, enabled = !busy, modifier = Modifier.testTag("coach-memories")) {
+                            Text(if (showMemories) "收起教练记忆" else "教练记忆 · " + memories.size)
+                        }
+                        if (showMemories) memories.forEach { memory ->
+                            OutlinedButton(onClick = { edit = MemoryEdit(memory.note, memory, false) }, enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+                                Text(coachMemoryLabels[memory.note.slot] + " · " + memory.note.summary, Modifier.weight(1f))
+                                Text("修改")
+                            }
+                        }
+                    }
+                    if (providerReady == false && onSettings != null) {
+                        FilledTonalButton(onClick = onSettings, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                            CoachSignal(Modifier.size(23.dp))
+                            Text("  设置教练与模型")
+                        }
+                    } else if (turns.isEmpty() && input.isBlank() && !choosing && focusDate == null && due != null) {
+                        Text("上次约好回来看看「" + due.note.summary + "」。这段时间实际做起来怎么样？")
+                    } else if (turns.isEmpty() && input.isBlank() && !choosing && focusDate == null && shortSessions >= 2) {
+                        Text("这七天有 " + shortSessions + " 次练了短版。最近时间比较紧，还是原来的量有点吃力？")
+                    } else if (turns.isEmpty() && goals.isEmpty() && input.isBlank() && !choosing) {
+                        Text("你最近最想练成哪件事？")
+                    }
+                    if (goals.isNotEmpty() && !choosing && !showProgress) {
+                        val today = LocalDate.now()
+                        val prior = progress.lastOrNull { goalRef != null && it.outlook?.goalRef == goalRef && it.confirmedOn <= today }
+                        val latest = recent?.text("date")
+                        val dueReview = prior?.outlook?.due(today) == true
+                        val changed = latest != null && (prior == null || latest > prior.confirmedOn.toString())
+                        if (turns.isEmpty() || dueReview && turns.none { it.second.outlook != null }) {
+                            prior?.outlook?.let {
+                                Text(it.label(today), style = MaterialTheme.typography.titleSmall)
+                                Text(it.condition, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (turns.isEmpty()) cycleLines.forEach {
+                                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (changed && recent != null) {
+                                val facts = listOfNotNull(
+                                    recent.text("distanceKm")?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }?.let { "$it 公里" },
+                                    recent.text("durationSec")?.toLongOrNull()?.takeIf { it >= 0 }?.takeIf { it <= Int.MAX_VALUE }?.let { inkDuration(it.toInt()) }
+                                )
+                                if (facts.isNotEmpty()) Text("最近训练 $latest · " + facts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                            }
+                            if (dueReview || changed) Text(if (dueReview) "复评时间到了。今天聊近况时，我会一起看目标进度。"
+                                else "有新训练，下次聊时会一起核对进度。", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    turns.forEach { (sent, reply) ->
+                        Surface(Modifier.align(Alignment.End).widthIn(max = 300.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
+                            Text(sent, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { entry = ProgressEdit(true) }, enabled = !busy) { Text("设置生活目标") }
-                            OutlinedButton(onClick = { entry = ProgressEdit(false) }, enabled = !busy) { Text("记录进展") }
-                        }
-                        progress.asReversed().forEach { node ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(node.confirmedOn.toString() + " 确认", style = MaterialTheme.typography.labelMedium)
-                                    Text(node.summary)
-                                    node.outlook?.let { Text(it.label(LocalDate.now()) + " · " + it.condition,
-                                        style = MaterialTheme.typography.bodySmall) }
-                                }
-                                if (removeProgress != null) TextButton(enabled = !busy, onClick = { removing = node }) { Text("删除") }
+                            CoachAvatar(28, providerModel)
+                            Column {
+                                Text(reply.coachModel ?: "身刻教练", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                reply.lookupLabel?.let { CoachSources(it) }
+                                Text(reply.text, style = MaterialTheme.typography.bodyLarge)
                             }
                         }
-                    }
-                }
-                if (updateMemory != null && memories.isNotEmpty()) {
-                    TextButton(onClick = { showMemories = !showMemories }, enabled = !busy, modifier = Modifier.testTag("coach-memories")) {
-                        Text(if (showMemories) "收起教练记忆" else "教练记忆 · " + memories.size)
-                    }
-                    if (showMemories) memories.forEach { memory ->
-                        OutlinedButton(onClick = { edit = MemoryEdit(memory.note, memory, false) }, enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
-                            Text(coachMemoryLabels[memory.note.slot] + " · " + memory.note.summary, Modifier.weight(1f))
-                            Text("修改")
-                        }
-                    }
-                }
-                if (providerReady == false && onSettings != null) {
-                    FilledTonalButton(onClick = onSettings, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        CoachAvatar(32, providerModel)
-                        Text("  配置本机模型与教练风格")
-                    }
-                } else if (turns.isEmpty() && input.isBlank() && !choosing && focusDate == null && due != null) {
-                    Text("上次约好回来看看「" + due.note.summary + "」。这段时间实际做起来怎么样？")
-                } else if (turns.isEmpty() && input.isBlank() && !choosing && focusDate == null && shortSessions >= 2) {
-                    Text("这七天有 " + shortSessions + " 次练了短版。最近时间比较紧，还是原来的量有点吃力？")
-                } else if (turns.isEmpty() && goals.isEmpty() && input.isBlank() && !choosing) {
-                    Text("先说一个想达到的目标。比如想做出第一个俯卧撑，我会结合你能用的时间，和你一起定周期。")
-                }
-                if (goals.isNotEmpty() && !choosing && !showProgress) {
-                    val today = LocalDate.now()
-                    val prior = progress.lastOrNull { goalRef != null && it.outlook?.goalRef == goalRef && it.confirmedOn <= today }
-                    val latest = recent?.text("date")
-                    val dueReview = prior?.outlook?.due(today) == true
-                    val changed = latest != null && (prior == null || latest > prior.confirmedOn.toString())
-                    if (turns.isEmpty() || dueReview && turns.none { it.second.outlook != null }) {
-                        prior?.outlook?.let {
-                            Text(it.label(today), style = MaterialTheme.typography.titleSmall)
-                            Text(it.condition, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        if (turns.isEmpty()) cycleLines.forEach {
-                            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (changed && recent != null) {
-                            val facts = listOfNotNull(
-                                recent.text("distanceKm")?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }?.let { "$it 公里" },
-                                recent.text("durationSec")?.toLongOrNull()?.takeIf { it >= 0 }?.let { (it / 60.0).toString().removeSuffix(".0") + " 分钟" }
-                            )
-                            if (facts.isNotEmpty()) Text("最近训练 $latest · " + facts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-                        }
-                        if (dueReview || changed) Text(if (dueReview) "复评时间到了。今天聊近况时，我会一起看目标进度。"
-                            else "有新训练，下次聊时会一起核对进度。", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                turns.forEach { (sent, reply) ->
-                    Surface(Modifier.align(Alignment.End).widthIn(max = 300.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium) {
-                        Text(sent, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CoachAvatar(34, providerModel)
-                        Column {
-                            reply.coachModel?.let { Text("智能 · " + it, style = MaterialTheme.typography.labelMedium) }
-                            reply.lookupLabel?.let { CoachSources(it) }
-                            Text(reply.text, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                    MovementLinks(reply.movementIds)
-                    reply.outlook?.let { candidate ->
-                        if (confirmOutlook != null) Surface(color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = MaterialTheme.shapes.medium) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("目标复评 · 待确认", style = MaterialTheme.typography.labelLarge)
-                                Text(candidate.summary)
-                                Text(candidate.outlook.label(LocalDate.now()), style = MaterialTheme.typography.titleSmall)
-                                Text(candidate.outlook.condition)
-                                fun dismiss() {
-                                    turns = turns.map { if (it.second === reply) it.first to reply.copy(outlook = null) else it }
+                        MovementLinks(reply.movementIds)
+                        reply.outlook?.let { candidate ->
+                            if (confirmOutlook != null) Surface(color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = MaterialTheme.shapes.medium) {
+                                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("目标复评 · 待确认", style = MaterialTheme.typography.labelLarge)
+                                    Text(candidate.summary)
+                                    Text(candidate.outlook.label(LocalDate.now()), style = MaterialTheme.typography.titleSmall)
+                                    Text(candidate.outlook.condition)
+                                    fun dismiss() {
+                                        turns = turns.map { if (it.second === reply) it.first to reply.copy(outlook = null) else it }
+                                    }
+                                    Row {
+                                        TextButton(onClick = { runAction {
+                                            confirmOutlook(candidate)
+                                            dismiss()
+                                        } }, enabled = !busy, modifier = Modifier.testTag("coach-confirm-outlook")) { Text("确认进展与复评") }
+                                        TextButton(onClick = { dismiss() }, enabled = !busy) { Text("忽略") }
+                                    }
                                 }
-                                Row {
-                                    TextButton(onClick = { runAction {
-                                        confirmOutlook(candidate)
-                                        dismiss()
-                                    } }, enabled = !busy, modifier = Modifier.testTag("coach-confirm-outlook")) { Text("确认进展与复评") }
-                                    TextButton(onClick = { dismiss() }, enabled = !busy) { Text("忽略") }
+                            }
+                        }
+                        reply.note?.let { note ->
+                            if (updateMemory != null) Surface(color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = MaterialTheme.shapes.medium) {
+                                Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                    val formal = note.slot == "goal" && previewGoal != null || note.slot == "milestone" && addProgress != null
+                                    Text(if (!formal) "下次也记住吗？" else if (note.slot == "goal") "设为生活目标？" else "记下这次进展？",
+                                        style = MaterialTheme.typography.labelLarge)
+                                    Text(note.summary)
+                                    Row {
+                                        TextButton(onClick = {
+                                            if (formal) entry = ProgressEdit(note.slot == "goal", reply)
+                                            else edit = MemoryEdit(note, reply.previous, true)
+                                        },
+                                            enabled = !busy, modifier = Modifier.testTag("coach-note-preview")) { Text("查看并确认") }
+                                        TextButton(enabled = !busy, onClick = {
+                                            turns = turns.map { if (it.second === reply) it.first to reply.copy(note = null) else it }
+                                        }) { Text("忽略") }
+                                    }
                                 }
                             }
                         }
                     }
-                    reply.note?.let { note ->
-                        if (updateMemory != null) Surface(color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = MaterialTheme.shapes.medium) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                                val formal = note.slot == "goal" && previewGoal != null || note.slot == "milestone" && addProgress != null
-                                Text(if (!formal) "下次也记住吗？" else if (note.slot == "goal") "设为生活目标？" else "记下这次进展？",
-                                    style = MaterialTheme.typography.labelLarge)
-                                Text(note.summary)
-                                Row {
-                                    TextButton(onClick = {
-                                        if (formal) entry = ProgressEdit(note.slot == "goal", reply)
-                                        else edit = MemoryEdit(note, reply.previous, true)
-                                    },
-                                        enabled = !busy, modifier = Modifier.testTag("coach-note-preview")) { Text("查看并确认") }
-                                    TextButton(enabled = !busy, onClick = {
-                                        turns = turns.map { if (it.second === reply) it.first to reply.copy(note = null) else it }
-                                    }) { Text("忽略") }
+                    if (turns.isEmpty() && goals.isNotEmpty() && !choosing && !showProgress) {
+                        Text("个人目标", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                        Text(goals.joinToString("、"))
+                        progress.lastOrNull { it.confirmedOn <= LocalDate.now() }?.let {
+                            Text("最近进展 · " + it.summary, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (choosing && routines.isEmpty()) {
+                        Text("训练库还是空的。可以先聊聊想练什么，或同步已有方案。")
+                    } else if (choosing) {
+                        Box {
+                            FilledTonalButton(onClick = { expanded = true }, shape = MaterialTheme.shapes.small,
+                                enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Text(routine?.let { "${it.title} · ${it.version}" } ?: "选择训练方案", Modifier.weight(1f))
+                                Icon(Icons.Rounded.KeyboardArrowDown, null)
+                            }
+                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                routines.forEach { option ->
+                                    DropdownMenuItem(text = { Text("${option.title} · ${option.version}") },
+                                        onClick = { routineId = option.id; expanded = false; clearReply() })
                                 }
                             }
                         }
-                    }
-                }
-                if (turns.isEmpty() && goals.isNotEmpty() && !choosing && !showProgress) {
-                    Text("个人目标", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-                    Text(goals.joinToString("、"))
-                    progress.lastOrNull { it.confirmedOn <= LocalDate.now() }?.let {
-                        Text("最近进展 · " + it.summary, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                if (choosing && routines.isEmpty()) {
-                    Text("训练库还是空的。可以先聊聊想练什么，或同步已有方案。")
-                } else if (choosing) {
-                    Box {
-                        FilledTonalButton(onClick = { expanded = true }, shape = MaterialTheme.shapes.small,
-                            enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                            Text(routine?.let { "${it.title} · ${it.version}" } ?: "选择训练方案", Modifier.weight(1f))
-                            Icon(Icons.Rounded.KeyboardArrowDown, null)
-                        }
-                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                            routines.forEach { option ->
-                                DropdownMenuItem(text = { Text("${option.title} · ${option.version}") },
-                                    onClick = { routineId = option.id; expanded = false; clearReply() })
-                            }
+                        routine?.let {
+                            Text(it.steps.joinToString("、") { step -> step.name }, style = MaterialTheme.typography.bodyMedium)
+                            MovementLinks(it.steps.mapNotNull { step -> io.s2qtech.shenk.model.MovementLibrary.step(step.raw)?.id }.distinct())
                         }
                     }
-                    routine?.let {
-                        Text(it.steps.joinToString("、") { step -> step.name }, style = MaterialTheme.typography.bodyMedium)
-                        MovementLinks(it.steps.mapNotNull { step -> io.s2qtech.shenk.model.MovementLibrary.step(step.raw)?.id }.distinct())
+                    question?.let { code ->
+                        Text(coachQuestions.getValue(code), fontWeight = FontWeight.Medium)
+                        OutlinedTextField(value = answer, enabled = !busy,
+                            onValueChange = { if (it.length <= 160) { answer = it; error = null; retryFailed = false } },
+                            label = { Text("补充信息") }, modifier = Modifier.fillMaxWidth().testTag("coach-answer"))
                     }
                 }
-                OutlinedTextField(value = input, onValueChange = {
-                    if (it.length <= 300) { input = it; clearReply() }
-                }, enabled = !busy, minLines = 2, maxLines = 6, shape = MaterialTheme.shapes.small,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    ),
-                    label = { Text("和教练聊聊") },
-                    placeholder = { Text(if (!choosing) "明天又要加班，最多就二十分钟" else "比如，第二组做一半就跟不上了") },
-                    supportingText = if (input.length < 250) null else { { Text("${input.length} / 300") } },
-                    modifier = Modifier.fillMaxWidth().testTag("coach-input"))
-                question?.let { code ->
-                    Text(coachQuestions.getValue(code), fontWeight = FontWeight.Medium)
-                    OutlinedTextField(value = answer, enabled = !busy,
-                        onValueChange = { if (it.length <= 160) { answer = it; error = null; retryFailed = false } },
-                        label = { Text("补充信息") }, modifier = Modifier.fillMaxWidth().testTag("coach-answer"))
-                }
+            }
+            error?.let {
+                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("coach-message"))
+            }
+        }
+        if (preview == null && batch == null) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 214.dp)
+                .verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
+                HorizontalDivider()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(enabled = !busy, onClick = {
                         choosing = !choosing
@@ -608,49 +630,59 @@ internal fun CoachForm(
                         TextButton(enabled = !busy, onClick = { undoPrompt = lastBatch }) { Text("撤销最近调整") }
                     }
                 }
-                Button(
-                    enabled = !busy && input.isNotBlank() && (!choosing || routine != null) && (question == null || answer.isNotBlank()),
-                    onClick = {
-                        failedReport?.takeIf { it.isNotEmpty() && it != input.trim() }?.let {
-                            turns = (turns + (it to CoachResult.Advice("未收到回复。"))).takeLast(3)
-                            topic = it
-                            failedReport = null
-                        }
-                        val request = CoachRequest(input.trim(), routineId, question, answer.trim().ifEmpty { null },
-                            dialog = true, topic = topic, focusDate = focusDate,
-                            thread = turns.map { (sent, reply) -> CoachTurn(sent, reply.text, reply.spokenOn) })
-                        val spokenOn = LocalDate.now()
-                        runAction {
-                            when (val result = generate(request, retryFailed).also { failedReport = null }) {
-                                is CoachResult.Draft -> { draft = result; scroll.scrollTo(0) }
-                                is CoachResult.Clarify -> { question = result.code; answer = ""; retryFailed = false }
-                                CoachResult.ChooseRoutine -> { choosing = true; clearReply() }
-                                is CoachResult.Advice -> {
-                                    topic = request.request
-                                    turns = (turns + (listOfNotNull(request.request, request.answer).joinToString(" ") to result.copy(spokenOn = spokenOn))).takeLast(3)
-                                    input = ""
-                                    clearReply()
-                                }
-                                CoachResult.OutOfScope -> error = "我可以帮你复盘训练、安排恢复，或调整目标、动作和日程。"
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = input, onValueChange = {
+                        if (it.length <= 300) { input = it; clearReply() }
+                    }, enabled = !busy, minLines = 1, maxLines = 4, shape = MaterialTheme.shapes.small,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        ),
 
+                        placeholder = { Text(if (!choosing) "跟我说说今天的情况…" else "比如，第二组做一半就跟不上了") },
+                        supportingText = if (input.length < 250) null else { { Text("${input.length} / 300") } },
+                        modifier = Modifier.weight(1f).testTag("coach-input").semantics { contentDescription = "和教练聊聊" })
+                    FilledIconButton(
+                        enabled = !busy && input.isNotBlank() && (!choosing || routine != null) && (question == null || answer.isNotBlank()),
+                        onClick = {
+                            failedReport?.takeIf { it.isNotEmpty() && it != input.trim() }?.let {
+                                turns = (turns + (it to CoachResult.Advice("未收到回复。"))).takeLast(3)
+                                topic = it
+                                failedReport = null
                             }
-                        }
-                    },
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("coach-generate"),
-                ) {
-                    Text(if (busy) "教练正在看你的记录…" else if (retryFailed) "重新发送" else "发送")
-                    Spacer(Modifier.width(8.dp))
-                    if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, Modifier.size(18.dp))
+                            val request = CoachRequest(input.trim(), routineId, question, answer.trim().ifEmpty { null },
+                                dialog = true, topic = topic, focusDate = focusDate,
+                                thread = turns.map { (sent, reply) -> CoachTurn(sent, reply.text, reply.spokenOn) })
+                            val spokenOn = LocalDate.now()
+                            runAction {
+                                when (val result = generate(request, retryFailed).also { failedReport = null }) {
+                                    is CoachResult.Draft -> { draft = result; scroll.scrollTo(0) }
+                                    is CoachResult.Clarify -> { question = result.code; answer = ""; retryFailed = false }
+                                    CoachResult.ChooseRoutine -> { choosing = true; clearReply() }
+                                    is CoachResult.Advice -> {
+                                        topic = request.request
+                                        turns = (turns + (listOfNotNull(request.request, request.answer).joinToString(" ") to result.copy(spokenOn = spokenOn))).takeLast(3)
+                                        input = ""
+                                        clearReply()
+                                    }
+                                    CoachResult.OutOfScope -> error = "我可以帮你复盘训练、安排恢复，或调整目标、动作和日程。"
+
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(48.dp).testTag("coach-generate"),
+                    ) {
+                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Rounded.ArrowUpward, if (retryFailed) "重新发送" else "发送")
+                    }
                 }
+                Text(if (busy) "教练正在看你的记录…" else "消息会发给模型，原始对话不跨端同步。",
+                    Modifier.padding(vertical = 7.dp), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (preview == null && batch == null) {
-            Text("最多带三轮对话、四条进展和八周计划与实练对照。目标、进展和活动范围确认后同步，清空对话仍保留。", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("coach-message")) }
     }
 }
 

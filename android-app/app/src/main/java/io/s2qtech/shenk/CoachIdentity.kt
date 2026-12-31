@@ -2,9 +2,6 @@ package io.s2qtech.shenk
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -77,14 +74,5 @@ internal fun CoachAvatar(size: Int, model: String? = null) {
             modifier = Modifier.size(size.dp).clip(androidx.compose.foundation.shape.CircleShape).background(androidx.compose.ui.graphics.Color.White).padding(6.dp))
         return
     }
-    Icon(
-        imageVector = Icons.Rounded.AutoAwesome,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.primary,
-        modifier = Modifier
-            .size(size.dp)
-            .clip(androidx.compose.foundation.shape.CircleShape)
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f))
-            .padding(11.dp),
-    )
+    CoachSignal(Modifier.size(size.dp).padding(3.dp))
 }
