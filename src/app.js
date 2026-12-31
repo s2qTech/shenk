@@ -317,6 +317,7 @@
   let lastPassiveCloudRefreshAt = 0;
   let recordMutationTail = Promise.resolve();
 
+  const desktop = window.matchMedia?.("(min-width: 901px)");
   const state = {
     ready: false,
     storageMode: "载入中",
@@ -326,7 +327,7 @@
     todayMetric: "weightKg",
     coachFocus: false,
     coachDetails: false,
-    coachOpen: false,
+    coachOpen: !!desktop?.matches,
     scene: "all",
     detailOpen: false,
     editMode: false,
@@ -369,7 +370,8 @@
     app, state, today: todayISO, escape: escapeHtml, icon: uiIcon, render, request: syncRequest,
     focusDay(date, showPlan = false) {
       state.activeTab = "calendar";
-      state.coachOpen = state.coachFocus = state.coachDetails = false;
+      state.coachOpen = !!desktop?.matches;
+      state.coachFocus = state.coachDetails = false;
       if (showPlan) openDateDrawer(date);
       else focusCalendarDate(date);
     },
@@ -387,6 +389,12 @@
       validateRoutineTemplateSteps(routine, 0, errors);
       return !errors.length;
     }
+  });
+
+  desktop?.addEventListener("change", ({matches}) => {
+    // A docked panel must not cover the task when the window gets narrow.
+    if (!state.coachFocus && !state.coachDetails) state.coachOpen = matches;
+    if (state.ready) render();
   });
 
   document.addEventListener("DOMContentLoaded", init);
@@ -1677,7 +1685,7 @@
     const restoreCoach = coach?.captureView();
     const panel = state.activeTab !== "settings" && coach ? coach.workspace() : "";
     const toast = state.message ? `<div class="toast-message" role="status">${escapeHtml(state.message)}</div>` : "";
-    const withCoach = state.coachOpen || state.coachFocus || state.activeTab === "plan";
+    const withCoach = panel && (state.coachOpen || state.coachFocus || state.activeTab === "plan");
     const shell = ["workspace", withCoach && "coach-open", state.coachFocus && "coach-full",
       state.coachDetails && "coach-details"].filter(Boolean).join(" ");
     const timer = app.querySelector("[data-timer-frame]");
@@ -1920,7 +1928,7 @@
     const hasTime = minutes > 0 && Number.isFinite(+minutes);
     const duration = hasTime ? scoreView.duration(Math.round(minutes * 60)) : "";
     const scene = routine ? getRoutineSceneLabel(routine.scene) : "";
-    const meta = welcome ? ["身刻教练"] : routine ? [scene, summary.scope] : actual ? [source,getStatusLabel(actual.status,actual.type)] :
+    const meta = welcome ? ["今天还没有正式计划"] : routine ? [scene, summary.scope] : actual ? [source,getStatusLabel(actual.status,actual.type)] :
       [source,formal ? "等待记录" : "尚未确认"];
     const feedback = actual && [actual.subjectiveResult,
       actual.perceivedEffort != null && "体感强度 "+actual.perceivedEffort+"/10"].filter(Boolean).join(" · ");
@@ -1940,10 +1948,10 @@
     const details = routine ? scoreView.score(routine,summary) :
       `<div class="score-simple">
         ${scoreView.art(fallbackArt)}
-        <div><strong>${welcome ? "你想让哪件事变得更轻松？" :
+        <div><strong>${welcome ? escapeHtml([guidance.title || TYPE_META[type]?.label, duration && "约 "+duration].filter(Boolean).join(" · ") || "今天的活动") :
           actual ? escapeHtml(feedback || "已记到今天的日历") :
           unavailable ? "这套方案暂时无法跟练" : formal ? "今天的安排" : guidance.coach ? "教练的建议" : "按自己的节奏来"}</strong>
-          <p>${welcome ? escapeHtml([source+" · 尚未确认", guidance.title || TYPE_META[type]?.label, duration && "约 "+duration].filter(Boolean).join("　")) :
+          <p>${welcome ? escapeHtml(source+" · 尚未确认") :
             actual ? escapeHtml(todayRecordNotes(actual)) : unavailable ? "先同步对应方案，或请教练核对动作。" :
             formal ? escapeHtml(formal.notes || "可以直接记录，也可以和教练聊聊。") :
             escapeHtml(guidance.reasons?.[0] || "这里只是建议，今天练什么由你决定。")}</p>
@@ -2172,11 +2180,15 @@
   }
 
   function renderDataSummaryPage() {
+    if (state.dataView !== "trends") {
+      return `<section class="content-page data-page">
+        ${renderPageHead("进展",'<button type="button" class="score-link" data-trend>身体趋势与记录 ↗</button>')}
+        ${renderProgress()}
+      </section>`;
+    }
     return `
       <section class="content-page data-page">
-        ${renderPageHead("进展",'<button type="button" class="score-link" data-trend>身体趋势 ↗</button>')}
-        ${renderProgress()}
-        <h2 id="measure-title" tabindex="-1">身体趋势与记录</h2>
+        ${renderPageHead("身体趋势与记录",'<button type="button" class="score-link" data-tab="data">返回进展</button>')}
         <div class="data-grid-layout">
           <div class="data-column data-trend-grid">
             ${["weightKg", "waistCm", "bodyFatPct", "muscleKg"].every(k => !getBodyTrendRecords(k).length) ?
@@ -3854,9 +3866,9 @@
       button.addEventListener("click", () => {
         if (!["plan","timer"].includes(button.dataset.tab) && !canLeaveTimer()) return;
         state.coachDetails = button.dataset.tab === "plan";
-        state.coachOpen = button.dataset.tab === "plan";
+        state.coachOpen = state.coachDetails || (!!desktop?.matches && state.coachOpen);
         state.coachFocus = false;
-        if (!state.coachOpen || !app.querySelector("[data-timer-frame]")) state.activeTab = button.dataset.tab;
+        if (!state.coachDetails || !app.querySelector("[data-timer-frame]")) state.activeTab = button.dataset.tab;
         if (state.activeTab === "data") state.dataView = "summary";
         if (button.dataset.tab === "timer" && !app.querySelector("[data-timer-frame]")) state.timerFrameUrl = "";
         if (state.activeTab === "settings" && !SETTINGS_SECTION_META[state.settingsSection]) state.settingsSection = "cloud";
@@ -3887,9 +3899,11 @@
       app.querySelector("[data-week-records]")?.focus({preventScroll:true});
     });
     app.querySelectorAll("[data-trend]").forEach(b=>b.addEventListener("click",()=>{
-      const target = app.querySelector("#measure-title");
-      target?.focus({preventScroll:true});
-      target?.scrollIntoView({block:"start"});
+      state.dataView = "trends";
+      render();
+      const main = app.querySelector("#main-content");
+      if (main) main.scrollTop = 0;
+      main?.focus({preventScroll:true});
     }));
     app.querySelector("[data-add-progress]")?.addEventListener("click",()=>{
       state.activeTab = "plan";
@@ -3971,7 +3985,7 @@
       app.querySelector("[data-close-timer]")?.addEventListener("click", () => {
         if (!canLeaveTimer()) return;
         state.timerFrameUrl = "";
-        state.coachOpen = false;
+        state.coachOpen = !!desktop?.matches && state.coachOpen;
         state.coachFocus = false;
         render();
       });
@@ -5554,7 +5568,8 @@
       return;
     }
     state.timerFrameUrl = buildTimerUrl(planItem);
-    state.coachOpen = state.coachFocus = state.coachDetails = false;
+    state.coachOpen = !!desktop?.matches && state.coachOpen;
+    state.coachFocus = state.coachDetails = false;
     state.activeTab = "timer";
     state.detailOpen = false;
     state.editMode = false;

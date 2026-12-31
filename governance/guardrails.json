@@ -1,6 +1,12 @@
 {
   "schema": "shenk_project_guardrails/v1",
-  "updatedAt": "2026-12-30",
+  "updatedAt": "2026-12-31",
+  "desktopLayout": {
+    "package": "U23",
+    "scope": "web_only",
+    "productionDeploymentAuthorized": true,
+    "record": "docs/u23-desktop.md"
+  },
   "inkInterface": {
     "package": "U22",
     "decision": "docs/adr/0024-ink-training.md",

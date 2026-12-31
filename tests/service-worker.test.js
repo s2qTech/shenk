@@ -192,7 +192,7 @@ test("the RC8 refresh upgrades without replacing the timer cache or serving stal
   await sw.lifecycle("activate");
   const before = sw.network();
   const direct = { mode: "navigate", method: "GET", headers: new Headers(), url: sw.base + "?v=u19" };
-  assert.match(await (await sw.request(direct)).text(), /src\/app\.js\?v=20261229-u22/);
+  assert.match(await (await sw.request(direct)).text(), /src\/app\.js\?v=20261231-u23/);
   assert.equal(await (await sw.request(new Request(sw.base + "src/app.js?v=20261228-u18"))).text(), "previous app");
   for (const path of ["timer/", "timer/?routineId=example", "timer/sw.js", "timer/timer.css", "timer/timer-voice/test.mp3"]) {
     assert.equal(sw.request({ ...direct, url: sw.base + path }), undefined);
@@ -218,13 +218,32 @@ test("U19 upgrades all U22 entry points together and keeps the old document's ex
   await sw.lifecycle("install");
   assert(sw.skipped());
   await sw.lifecycle("activate");
-  for (const v of ["rc8", "u19", "u22"]) {
+  for (const v of ["rc8", "u19", "u22", "u23"]) {
     const direct = { mode: "navigate", method: "GET", headers: new Headers(), url: sw.base + "?v=" + v };
     const html = await (await sw.request(direct)).text();
     assert.match(html, /motion\/ink\.js\?v=20261229-u22/);
     assert.match(html, /session-view\.js\?v=20261229-u22/);
   }
   assert.equal(await (await sw.request(new Request(script))).text(), "U19 document script");
+});
+
+test("U23 keeps U22 scripts and styles for open tabs without reusing the old document", async () => {
+  const sw = upgrade();
+  const old = await sw.caches.open(sw.CACHE_PREFIX + "2026-12-30-u22-1");
+  const paths = ["src/app.js", "src/desktop-theme.css"];
+  for (const path of paths) await old.put(sw.base + path + "?v=20261229-u22", new Response("U22 " + path));
+  await old.put(sw.base, new Response("U22 HTML"));
+  await sw.lifecycle("install");
+  assert(sw.skipped());
+  await sw.lifecycle("activate");
+  const before = sw.network();
+  const html = await (await sw.request(new Request(sw.base))).text();
+  for (const path of paths) {
+    assert(html.includes(path + "?v=20261231-u23"));
+    const previous = await sw.request(new Request(sw.base + path + "?v=20261229-u22"));
+    assert.equal(await previous.text(), "U22 " + path);
+  }
+  assert.equal(sw.network(), before);
 });
 
 test("failed or mixed upgrades preserve the old offline page and never take over", async () => {

@@ -119,7 +119,8 @@ test("all new UI assets are local and included in the offline allowlist", () => 
   }
   const page = fs.readFileSync(path.join(root, "index.html"), "utf8");
   for (const asset of ["desktop-theme.css","app.js","sync-profile-core.js","movements.js","movements.css","coach.css","coach.js","session-view.js"]) {
-    const revision = asset === "sync-profile-core.js" ? "20261229-u19" : "20261229-u22";
+    const revision = ["desktop-theme.css","app.js"].includes(asset) ? "20261231-u23" :
+      asset === "sync-profile-core.js" ? "20261229-u19" : "20261229-u22";
     const version = `"./src/${asset}?v=${revision}"`;
     assert(page.includes(version) && sw.includes(version), asset + " must share its offline revision");
   }

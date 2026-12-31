@@ -187,7 +187,34 @@ test("the goal panel keeps the current estimate after a new note and never attac
   assert.doesNotMatch(api.coach.progressSummary(),/2090|昨天上到三楼/);
 });
 
-test("the coach opens on demand without navigating away or writing a record", () => {
+test("desktop docks the coach across tasks, adapts to width and leaves settings separate", () => {
+  let resize;
+  const media = { matches: true, addEventListener(type, fn) { assert.equal(type, "change"); resize = fn; } };
+  const api = loadWebApp({ matchMedia(query) { assert.equal(query, "(min-width: 901px)"); return media; } });
+  api.state.ready = true;
+  const records = JSON.stringify(api.state.records);
+  for (const tab of ["today", "calendar", "timer", "data", "settings", "today"]) {
+    api.state.activeTab = tab;
+    api.render();
+    const html = api.app.innerHTML;
+    assert.equal(html.includes('class="workspace coach-open"'), tab !== "settings", tab);
+    assert.equal((html.match(/data-conversation/g) || []).length, tab === "settings" ? 0 : 1);
+  }
+  api.openTimerUrl({});
+  assert.match(api.app.innerHTML, /class="workspace coach-open"/);
+  assert.match(api.app.innerHTML, /data-timer-frame/);
+  media.matches = false;
+  resize(media);
+  assert.match(api.app.innerHTML, /class="workspace"/);
+  media.matches = true;
+  resize(media);
+  assert.match(api.app.innerHTML, /class="workspace coach-open"/);
+  api.coach.close();
+  assert.match(api.app.innerHTML, /class="workspace"/);
+  assert.equal(JSON.stringify(api.state.records), records);
+});
+
+test("on narrow screens the coach opens on demand without navigating away or writing a record", () => {
   const api = fixture();
   const before = JSON.stringify(api.state.records);
   assert.match(api.html("calendar"),/class="workspace"/);
@@ -198,4 +225,18 @@ test("the coach opens on demand without navigating away or writing a record", ()
   assert.match(api.app.innerHTML,/class="workspace"/);
   assert.equal(api.state.activeTab,"calendar");
   assert.equal(JSON.stringify(api.state.records),before);
+});
+
+test("progress and detailed trends use distinct views without losing the history entry", () => {
+  const api = fixture();
+  const summary = api.html("data");
+  assert.match(summary, /progress-week/);
+  assert.match(summary, /data-trend>/);
+  assert.doesNotMatch(summary, /data-trend-grid/);
+  api.state.dataView = "trends";
+  const details = api.html("data");
+  assert.match(details, /data-tab="data">返回进展/);
+  assert.match(details, /data-trend-grid/);
+  assert.match(details, /data-action="open-all-records"/);
+  assert.doesNotMatch(details, /progress-week/);
 });

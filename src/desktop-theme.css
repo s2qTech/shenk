@@ -1,4 +1,4 @@
-/* U22 • White paper, black form, one orange cue. The coach opens on demand. */
+/* White paper, black form, one orange cue. Desktop tasks share the viewport with the coach. */
 @font-face {
   font-family: Inter;
   font-style: normal;
@@ -95,13 +95,13 @@ button:disabled { cursor: default; opacity: .55; }
 .side-bottom button:is(:hover,.active,[aria-expanded="true"]) { background: var(--surface-2); border-radius: 10px; }
 .workspace:not(.coach-open) .coach-panel, .workspace.coach-full .workspace-main { display: none; }
 @media (min-width: 901px) {
-  .workspace.coach-open:not(.coach-full) { grid-template-columns: minmax(0,1fr) clamp(368px,33vw,610px); }
+  .workspace.coach-open:not(.coach-full) { grid-template-columns: minmax(0,2fr) minmax(318px,1fr); }
   .workspace.coach-open:not(.coach-full) .coach-panel {
-    grid-column: 2; grid-row: 1 / -1; --pad: clamp(16px,1.7vw,40px);
+    grid-column: 2; grid-row: 1 / -1; --pad: clamp(14px,1.65vw,40px);
   }
   .workspace.coach-open:not(.coach-full) .side-nav { gap: 3vw; padding-inline: 2.6vw 1.5vw; }
   .workspace.coach-open:not(.coach-full) .side-tabs { gap: 2.5vw; }
-  .workspace.coach-open:not(.coach-full) .side-tabs button { font-size: clamp(17px,1.55vw,29px); }
+  .workspace.coach-open .nav-talk { display: none; }
   .workspace.coach-full .coach-panel { grid-area: 2 / 1; border: 0; }
   .workspace.coach-full .coach-top { justify-self: center; width: min(860px,100%); }
 }
@@ -140,7 +140,7 @@ button:disabled { cursor: default; opacity: .55; }
 .ui-icon { display: inline-block; width: 24px; height: 24px; flex-shrink: 0; vertical-align: middle; opacity: .86; filter: grayscale(1); }
 .skip-link { position: fixed; z-index: 200; top: -100px; left: 20px; padding: 10px 16px; color: var(--ink); background: var(--surface); border-radius: 8px; }
 .skip-link:focus { top: 10px; }
-/* The overview is one full page. Its continuation holds the two actual logs. */
+/* Single-column overview. Desktop places the two logs in the same viewport. */
 .score-art { position: relative; flex: none; display: inline-block; overflow: hidden; height: 100%; }
 .score-art img{position:absolute;max-height:none;max-width:none;display:block;filter:contrast(1.06)}
 .art-march{aspect-ratio:752/1276}
@@ -660,6 +660,164 @@ button.score-cta:hover, .move-view button[data-finish]:hover { background: #ff69
 .routine-inspect footer, .move-view footer {
   display: flex; gap: 12px; background: #fff; padding: 16px var(--inset) max(18px,env(safe-area-inset-bottom));
   justify-content: flex-end; border-top: 1px solid var(--line);
+}
+@media (min-width: 901px) {
+  :root { --bar: clamp(62px,7.6dvh,84px); }
+  .workspace { --gutter: clamp(20px,3vw,62px); }
+  .workspace .side-nav { gap: 4vw; padding-inline: var(--gutter) 2vw; }
+  .workspace .side-tabs { gap: clamp(12px,2.4vw,54px); }
+  .side-nav button { font-size: clamp(16px,1.12vw,20px); }
+  .side-nav .nav-brand { font-size: clamp(21px,1.7vw,28px); }
+  .side-nav .nav-talk { font-size: 16px; }
+  .side-tabs .side-tab::after { height: 3px; }
+  .workspace-main > :not(.today-page,.timer-embed-page) { padding: clamp(16px,3dvh,40px) var(--gutter); }
+  .workspace .page-head { margin-bottom: clamp(16px,2.3dvh,32px); }
+  .page-head h1, .calendar-page .page-head h1, .settings-heading { font-size: clamp(27px,2.1vw,40px); }
+  .page-head .score-link { font-size: clamp(15px,1vw,18px); }
+  .workspace .coach-panel .coach-top { padding-block: 5px; }
+  .workspace .coach-greeting h2 { font-size: clamp(23px,4cqi,30px); margin: 0; }
+  .workspace .coach-panel .coach-greeting { margin: 0; }
+  .coach-panel .coach-prompts { margin-top: clamp(16px,3dvh,32px); }
+  .workspace .coach-panel .coach-prompts button { padding-block: 12px; }
+  .coach-panel .coach-footer { padding-bottom: clamp(14px,2.5dvh,32px); }
+  .workspace .coach-composer { padding: 12px; }
+
+  .today-page {
+    min-height: 100%; display: grid; grid-template-rows: 1fr auto;
+    grid-template-columns: minmax(0,1fr); padding-inline: var(--gutter);
+  }
+  .day-score { --d: clamp(.46px,min(.065cqi,.073dvh),.79px); min-height: auto; padding: 0; }
+  .score-heading { padding: clamp(15px,3dvh,40px) 0 0; }
+  .score-meta { font-size: clamp(14px,1vw,18px); gap: 1.1em; flex-wrap: wrap; }
+  .score-meta > span:not(.score-source) { padding-left: 1.1em; }
+  .score-meta button { font-size: 1em; min-height: 28px; }
+  .score-meta .score-source { display: inline; font-size: .92em; }
+  .score-heading h1 {
+    flex-direction: row; font-size: clamp(31px,min(4.9cqi,5.9dvh),54px);
+    margin-top: clamp(6px,1.25dvh,18px); gap: 4px .5em;
+  }
+  .score-heading h1.long { font-size: clamp(27px,min(4.1cqi,5.2dvh),43px); }
+  .score-heading h1.very-long { font-size: clamp(22px,min(3.4cqi,4.2dvh),35px); }
+  .score-amount b { font-size: 1.02em; }
+  .score-amount small { font-size: max(.44em,16px); }
+  .score { margin: 0; padding: clamp(12px,2.2dvh,34px) 0; }
+  .score-phase { font-size: clamp(14px,1vw,18px); }
+  .score-phase strong { font-size: 1.22em; }
+  .score-figure { height: clamp(72px,min(13.8cqi,16.5dvh),182px); margin-bottom: .6em; }
+  .score-simple { padding: clamp(15px,2.8dvh,34px) 0; gap: 6cqi; }
+  .score-simple > .score-art { height: clamp(88px,min(18cqi,20dvh),204px); }
+  .score-simple > div { width: auto; max-width: 70%; }
+  .score-simple strong { font-size: clamp(19px,1.45vw,26px); }
+  .score-simple p { margin: .48em 0; font-size: clamp(14px,1vw,18px); }
+  .score-simple .simple-links { margin: 0; }
+  .score-simple .simple-links button { min-height: 34px; font-size: 15px; }
+  .score-foot {
+    padding: clamp(10px,1.8dvh,24px) 0; gap: 16px; flex-wrap: nowrap;
+    border-top: 1px solid var(--line); justify-content: flex-end;
+  }
+  .score-foot .coach-line { min-width: 0; min-height: 42px; display: flex; gap: 12px; flex: 1; padding: 0; }
+  .coach-line strong { font-size: 16px; }
+  .coach-line span, .coach-line b { font-size: 14px; }
+  .coach-line span { padding-left: 12px; }
+  .coach-open .score-foot .coach-line strong, .coach-open .score-foot .coach-line b { display: none; }
+  .coach-open .score-foot .coach-line span { padding: 0; border: 0; }
+  .score-actions { width: auto; flex: none; gap: 1.5vw; padding: 0; }
+  .score-actions::before { display: none; }
+  .score-actions .score-link { font-size: clamp(15px,1vw,18px); padding: 0; }
+  .score-actions .score-cta, .plans-empty .score-cta {
+    font-size: clamp(16px,1.06vw,19px); padding: .55em 1.3em; border-radius: 10px;
+    min-width: 0; min-height: clamp(44px,5.6dvh,54px); white-space: nowrap;
+  }
+  .day-below {
+    grid-template-columns: repeat(2,minmax(0,1fr)); margin: 0; gap: 4cqi;
+    padding: clamp(14px,2.6dvh,36px) 0;
+  }
+  .day-below h2 { font-size: clamp(18px,1.25vw,23px); }
+  .under-links { margin-top: clamp(8px,2dvh,24px); gap: 2px 1.45cqi; }
+  .under-links button { min-height: 32px; font-size: clamp(13px,.92vw,16px); font-weight: 600; }
+  .journal-list { gap: 10px; margin-top: 12px; }
+  .journal-list strong { font-size: clamp(15px,1vw,18px); }
+  .today-trend-toolbar { margin-top: 8px; }
+  .today-latest { font-size: clamp(18px,1.35vw,24px); }
+  .today-chart { height: clamp(64px,10dvh,136px); margin-block: 16px 31px; }
+  .today-trend-empty { gap: 10px; padding-block: 12px; }
+  .today-trend-empty button { min-height: 34px; padding: 6px 10px; }
+  .today-trend-empty .ui-icon { margin-left: 4px; }
+  .calendar-spread, .progress-top, .work-list {
+    grid-template-columns: minmax(0,1.7fr) minmax(214px,1fr); gap: 3cqi;
+  }
+  .day-focus, .progress-facts, .train-tools {
+    padding: 0 0 0 2.7cqi; border: 0; border-left: 1px solid var(--line);
+  }
+  .ink-days { grid-template-rows: 24px repeat(var(--weeks),clamp(48px,8.7dvh,88px)); gap: 3px; }
+  .ink-days .ink-day { padding: 4px 1px; gap: 0; font-size: clamp(16px,1.1vw,21px); }
+  .ink-day small { font-size: 12px; }
+  .ink-legend { margin-top: 12px; font-size: 13px; }
+  .focus-info, .progress-head, .focus-week, .progress-row, .progress-chat, .week-records button {
+    font-size: clamp(14px,1vw,18px);
+  }
+  .focus-info { min-height: 0; padding: 1em 0; }
+  .focus-info h3, .progress-top h3 { font-size: clamp(20px,1.65vw,28px); }
+  .focus-info p, .progress-top p { font-size: clamp(14px,1vw,17px); }
+  .focus-week { margin-top: 1em; padding-top: 1em; }
+  .focus-actions { padding-bottom: 1em; flex-wrap: wrap; }
+  .focus-actions .score-cta { min-height: 41px; font-size: 16px; padding-inline: .8em; }
+  .focus-info > .type-mark { width: min(9cqi,110px); height: min(9cqi,110px); }
+  .progress-facts > h2 { padding-top: 1em; margin-bottom: .5em; }
+  .progress-row, .week-records button { padding-block: .85em; }
+  .progress-note { margin: 1em 0; font-size: 15px; }
+  .coach-open .progress-chat { display: none; }
+  .week-empty { min-height: clamp(155px,28dvh,340px); padding: 1em 0; }
+  .week-empty .score-art { height: min(12cqi,144px); }
+  .week-empty h2 { font-size: clamp(17px,1.25vw,23px); }
+  .week-numbers { margin: .55em 0 1em; font-size: clamp(16px,1.35vw,24px); gap: 6px 2.2cqi; }
+  .week-numbers b { font-size: 2.1em; }
+  .week-bars { height: clamp(107px,19dvh,235px); margin: 32px 0 42px; }
+  .plan-row, .train-tools button { font-size: clamp(15px,1.03vw,19px); gap: .8em; }
+  .scene-pick { padding-bottom: 14px; gap: .7cqi; justify-content: flex-start; }
+  .scene-pick button { min-height: 37px; font-size: clamp(14px,.94vw,17px); }
+  .train-tools h2, .plans-empty h2 { font-size: clamp(18px,1.3vw,23px); }
+  .plans-empty p { font-size: clamp(15px,1vw,18px); }
+  .plans-empty .score-art { height: min(14cqi,156px); }
+}
+@media (min-width: 901px) and (max-width: 1199px) {
+  .day-below .journal-list { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .day-below .journal-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+  .journal-label .ui-icon { display: none; }
+  .day-below .journal-list strong { font-size: 14px; margin: 0; }
+  .metric-tabs { gap: 2px; }
+  .metric-tabs button { padding-inline: 6px; }
+  .today-latest small { font-size: 13px; }
+  .workspace .coach-panel .coach-prompts button { gap: 8px; padding-block: 10px; }
+  .today-chart > text:nth-last-child(-n+7):nth-last-child(even) { display: none; }
+  .ink-day small { font-size: 11px; }
+  .ink-legend { gap: 10px; }
+  .ink-legend small { display: none; }
+  .focus-actions { gap: 8px; }
+  .focus-actions .score-cta { font-size: 14px; padding-inline: .6em; }
+  .week-empty { gap: 2cqi; }
+  .plans-empty { gap: 2cqi; }
+  .scene-pick button { padding-inline: .55em; }
+  .train-tools button { gap: .5em; }
+  .train-tools button > svg:not(.score-arrow) { width: 1.1em; }
+  .train-tools h2:not(:first-child) { margin-top: 1em; }
+  .day-focus h2, .progress-top h2 { font-size: 17px; }
+  .progress-head { gap: 6px; flex-wrap: wrap; }
+  .progress-head button[data-prev-week] { min-height: 35px; padding-inline: .5em; }
+}
+@media (min-width: 901px) and (max-height: 740px) {
+  .coach-panel .coach-log { padding-block: 14px; }
+  .coach-panel .coach-greeting p { margin-top: 6px; line-height: 1.5; }
+  .coach-panel .coach-first, .coach-panel .coach-progress, .coach-panel .coach-prompts { margin-top: 10px; }
+  .coach-panel .coach-first button { min-height: 36px; padding: 4px 8px; font-size: 15px; }
+  .workspace .coach-panel .coach-prompts button { min-height: 40px; padding-block: 8px; }
+  .workspace .coach-composer { padding: 9px 12px; gap: 5px; }
+  .workspace .coach-composer textarea { min-height: 38px; }
+  .coach-panel .coach-footer { padding-bottom: 12px; }
+  .day-below { padding-block: 12px; }
+  .score-foot { padding-block: 9px; }
+  .score-heading { padding-top: 12px; }
+  .score-figure { height: min(14cqi,15dvh); }
 }
 @container (max-width: 680px) {
   .inspect-body { display: block; }

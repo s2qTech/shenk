@@ -21,6 +21,7 @@ function loadWebApp(options = {}) {
     entries() { return this.fields.entries(); }
   }
   const browser = {
+    matchMedia: options.matchMedia,
     location: { href: "https://fixture.invalid/", origin: "https://fixture.invalid", protocol: "https:" },
     localStorage: { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, String(v)) },
     crypto: webcrypto, addEventListener() {}, navigator: {},
